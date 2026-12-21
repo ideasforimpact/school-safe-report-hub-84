@@ -4,6 +4,8 @@ import { ShieldCheck, LogOut } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '@/contexts/auth';
 import { formatUserFullName } from '@/utils/userUtils';
+// Backoffice modules realtime sync is mounted globally via ModuleSyncProvider —
+// no need to invoke it here.
 import { 
   DropdownMenu,
   DropdownMenuContent, 
@@ -19,7 +21,7 @@ interface BackofficeLayoutProps {
 const BackofficeLayout = ({ children }: BackofficeLayoutProps) => {
   const navigate = useNavigate();
   const { user, logout } = useAuth();
-  
+
   const handleLogout = () => {
     logout();
     navigate('/login');
@@ -74,7 +76,7 @@ const BackofficeLayout = ({ children }: BackofficeLayoutProps) => {
       
       {/* Main content - Using flex-col for vertical layout */}
       <div className="flex-grow">
-        <main className="container mx-auto py-8 px-6">
+        <main className="container-fluid ps-12 px-12">
           {children}
         </main>
       </div>

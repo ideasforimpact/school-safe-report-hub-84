@@ -1,12 +1,14 @@
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect,useRef } from 'react';
 import { Checkbox } from "@/components/ui/checkbox";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useEmployeeStore } from '@/store/EmployeeContext';
 import { ModuleAccessItem } from '@/types/moduleAccess';
+import { Module } from '@/store/types';
 import { Badge } from "@/components/ui/badge";
 import { Check, ToggleLeft, ToggleRight } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import defaultModules from '@/utils/default-modules.json';
 
 interface ModuleAccessProps {
   selectedModules: ModuleAccessItem[];
@@ -25,12 +27,56 @@ const ModuleAccess: React.FC<ModuleAccessProps> = ({
   
   // Create a mapping from modules in Redux
   const availableModules = state.configuredModules && state.configuredModules.length > 0
-    ? state.configuredModules.map(module => ({
-        key: module.key || module.id,
-        name: module.name,
-        module_id: module.id
-      }))
+    ? state.configuredModules
+        .filter(module => module.name?.toLowerCase() !== 'cpd')
+        .map(module => ({
+          key: module.key || module.id,
+          name: module.name,
+          module_id: module.id
+        }))
     : [];
+    const hasAppliedDefaultsRef = useRef(false);
+    const isEditMode = !!employeeId;
+    useEffect(() => {
+      hasAppliedDefaultsRef.current = false;
+    }, [employeeId]);
+    useEffect(() => {
+      if (isSuperAdmin) return;
+      if (isEditMode) return;
+      if (hasAppliedDefaultsRef.current) return;
+
+      const normalize = (s?: string) => String(s || '').trim().toLowerCase();
+
+      // Build indexed lookup for configured modules
+      const configuredMap: Record<string, Module> = {};
+      (state.configuredModules || []).forEach((m: Module) => {
+        configuredMap[normalize(m.id)] = m;
+        configuredMap[normalize(m.key)] = m;
+        configuredMap[normalize(m.name)] = m;
+      });
+
+      // Take only enabled defaults
+      const enabledDefaults = (defaultModules || []).filter((d) => d.enabled);
+
+      // Map each default to configured module → produce correct ModuleAccessItem
+      const mappedDefaults: ModuleAccessItem[] = enabledDefaults.map((d) => {
+        const match =
+          configuredMap[normalize(d.module_id)] ||
+          configuredMap[normalize(d.key)] ||
+          configuredMap[normalize(d.name)];
+
+        return {
+          key: match?.key || d.key,
+          module_id: match?.module_id || d.module_id,
+          name: match?.name || d.name,
+          employeeId,
+          level: { is_admin: !!d.defaultAdmin }
+        };
+      });
+
+      onModuleChange(mappedDefaults);
+      hasAppliedDefaultsRef.current = true;
+    }, [state.configuredModules, employeeId, isSuperAdmin, isEditMode, onModuleChange]);
 
   // Helper function to check if a module is selected
   const isModuleSelected = (moduleId: string): boolean => {
@@ -55,16 +101,29 @@ const ModuleAccess: React.FC<ModuleAccessProps> = ({
           employeeId: employeeId,
           key: moduleKey,
           module_id: moduleId,
+          enabled: true,
           level: { is_admin: false }  // Default to not admin
         };
         updatedModules = [...selectedModules, newModule];
       } else {
-        updatedModules = [...selectedModules]; // No change needed
+        updatedModules = selectedModules.map((module) =>
+          module.module_id === moduleId
+            ? {
+                ...module,
+                enabled: true,
+              }
+            : module
+        );
       }
     } else {
       // Remove module from selection
-      updatedModules = selectedModules.filter(m => m.module_id !== moduleId);
-    }
+      updatedModules = selectedModules
+      .filter((m) => m.module_id !== moduleId)
+      .map((module) => ({
+          ...module,
+          enabled: true,
+        }));
+      }
     
     // Notify parent component of change
     onModuleChange(updatedModules);

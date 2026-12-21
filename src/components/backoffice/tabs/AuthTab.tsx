@@ -3,6 +3,7 @@ import React from 'react';
 import DomainInput from './DomainInput';
 import SuperAdminDomainInput from './SuperAdminDomainInput';
 import AuthProvidersSection from './AuthProvidersSection';
+import IPWhitelistSection, { IPAddress } from './IPWhitelistSection';
 import { OAuthProviderName } from '@/utils/authProviders';
 
 interface AuthTabProps {
@@ -12,23 +13,36 @@ interface AuthTabProps {
     authProviders: {
       [key in OAuthProviderName]?: boolean;
     };
+    whitelistedIPs?: IPAddress[];
   };
   onAddDomain: (domain: string) => void;
   onRemoveDomain: (domain: string) => void;
   onAddSuperAdminDomain: (domain: string) => void;
   onRemoveSuperAdminDomain: (domain: string) => void;
   onProviderChange: (provider: OAuthProviderName, value: boolean) => void;
+  onAddIP?: (ip: IPAddress) => void;
+  onRemoveIP?: (ip: string) => void;
+  onUpdateIP?: (oldIp: string, newIp: IPAddress) => void;
   showErrors?: boolean;
+  /**
+   * Feature 2: passed through so SuperAdminDomainInput can apply its
+   * edit-view-only cap behavior. Add view stays uncapped (legacy).
+   */
+  isEdit?: boolean;
 }
 
-const AuthTab = ({ 
-  formData, 
-  onAddDomain, 
+const AuthTab = ({
+  formData,
+  onAddDomain,
   onRemoveDomain,
   onAddSuperAdminDomain,
   onRemoveSuperAdminDomain,
   onProviderChange,
-  showErrors = false
+  onAddIP,
+  onRemoveIP,
+  onUpdateIP,
+  showErrors = false,
+  isEdit = false,
 }: AuthTabProps) => {
   const hasProviders = Object.values(formData.authProviders || {}).some(v => v);
 
@@ -49,9 +63,20 @@ const AuthTab = ({
         domains={formData.superAdminAllowedDomains}
         onAdd={onAddSuperAdminDomain}
         onRemove={onRemoveSuperAdminDomain}
+        isEdit={isEdit}
       />
       {showErrors && (!formData.superAdminAllowedDomains || formData.superAdminAllowedDomains.length === 0) && (
         <p className="text-xs text-red-600">At least one super admin domain is required.</p>
+      )}
+      
+      {/* IP Whitelist Section */}
+      {onAddIP && onRemoveIP && (
+        <IPWhitelistSection
+          ips={formData.whitelistedIPs || []}
+          onAdd={onAddIP}
+          onRemove={onRemoveIP}
+          onUpdate={onUpdateIP}
+        />
       )}
       
       {/* Authentication Providers */}

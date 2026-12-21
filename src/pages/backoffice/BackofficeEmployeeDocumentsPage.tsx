@@ -1,5 +1,5 @@
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import Layout from '@/components/layout/Layout';
 import { Button } from '@/components/ui/button';
@@ -9,6 +9,7 @@ import { backofficeEmployeeService } from '@/services/employee/backofficeEmploye
 import { Employee } from '@/types/employeeVerification';
 import BackofficeEmployeeDetails from '@/components/backoffice/employee-verification/BackofficeEmployeeDetails';
 import BackofficeDocumentsList from '@/components/backoffice/employee-verification/BackofficeDocumentsList';
+import { useIsReadOnlySwitchedContext } from '@/hooks/useIsReadOnlySwitchedContext';
 
 const BackofficeEmployeeDocumentsPage = () => {
   const { employeeId } = useParams<{ employeeId: string }>();
@@ -16,24 +17,12 @@ const BackofficeEmployeeDocumentsPage = () => {
   const clientId = searchParams.get('clientId');
   const navigate = useNavigate();
   const { toast } = useToast();
+  const isReadOnlySwitchedContext = useIsReadOnlySwitchedContext();
 
   const [employee, setEmployee] = useState<Employee | null>(null);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    if (employeeId && clientId) {
-      fetchEmployeeData();
-    } else {
-      toast({
-        title: "Error",
-        description: "Employee ID or Client ID is missing",
-        variant: "destructive",
-      });
-      navigate('/backoffice/employee-verification');
-    }
-  }, [employeeId, clientId]);
-
-  const fetchEmployeeData = async () => {
+  const fetchEmployeeData = useCallback(async () => {
     if (!employeeId || !clientId) return;
 
     try {
@@ -46,7 +35,7 @@ const BackofficeEmployeeDocumentsPage = () => {
           description: "The requested employee could not be found",
           variant: "destructive",
         });
-        navigate('/backoffice/employee-verification');
+        navigate('/backoffice/verification');
         return;
       }
 
@@ -61,10 +50,23 @@ const BackofficeEmployeeDocumentsPage = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [employeeId, clientId, toast, navigate]);
+
+  useEffect(() => {
+    if (employeeId && clientId) {
+      fetchEmployeeData();
+    } else {
+      toast({
+        title: "Error",
+        description: "Employee ID or Client ID is missing",
+        variant: "destructive",
+      });
+      navigate('/backoffice/verification');
+    }
+  }, [employeeId, clientId, fetchEmployeeData, toast, navigate]);
 
   const handleBack = () => {
-    navigate('/backoffice/employee-verification');
+    navigate('/backoffice/verification');
   };
 
   const handleRefresh = () => {
@@ -148,6 +150,7 @@ const BackofficeEmployeeDocumentsPage = () => {
         <BackofficeDocumentsList 
           employee={employee}
           onRefresh={fetchEmployeeData}
+          isReadOnly={isReadOnlySwitchedContext}
         />
       </div>
     </Layout>

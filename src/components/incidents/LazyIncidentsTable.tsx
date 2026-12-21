@@ -1,22 +1,18 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { IncidentRecord } from '@/services/incidentService';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { Eye, Edit, Calendar, Building2, User, Ticket, AlertTriangle, Loader2 } from 'lucide-react';
-import { Skeleton } from '@/components/ui/skeleton';
-import { 
-  Pagination, 
-  PaginationContent, 
-  PaginationItem, 
-  PaginationLink, 
-  PaginationNext, 
-  PaginationPrevious 
-} from '@/components/ui/pagination';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Eye, Edit, Calendar, Building2, User, Ticket, AlertTriangle, Sparkles } from 'lucide-react';
+import TablePaginationBar from '@/components/common/TablePaginationBar';
 import { useIncidentPermissions } from '@/utils/incidentPermissions';
-
+import AIRecommendationDialog from '@/components/incidents/AIRecommendationDialog';
+import { formatDate } from "@/lib/Dateformat";
+import Loader from "@/components/common/Loader";
+import { useEmployeeStore } from '@/store/EmployeeContext';
+import { getCurrentUser } from '@/store/authSelectors';
+import { useIsReadOnlySwitchedContext } from '@/hooks/useIsReadOnlySwitchedContext';
 interface PaginationInfo {
   currentPage: number;
   totalPages: number;
@@ -28,20 +24,43 @@ interface PaginationInfo {
 interface LazyIncidentsTableProps {
   incidents: IncidentRecord[];
   loading: boolean;
+  hasFetched: boolean;
   pagination?: PaginationInfo;
   onPageChange?: (page: number) => void;
-  onPageSizeChange?: (pageSize: number) => void;
+  onRefreshIncidents?: () => void | Promise<void>; // Callback to refresh incident list
 }
 
-const LazyIncidentsTable: React.FC<LazyIncidentsTableProps> = ({ 
-  incidents, 
-  loading, 
+const LazyIncidentsTable: React.FC<LazyIncidentsTableProps> = ({
+  incidents,
+  loading,
+  hasFetched,
   pagination,
   onPageChange,
-  onPageSizeChange 
+  onRefreshIncidents
 }) => {
   const navigate = useNavigate();
   const { checkPermissions } = useIncidentPermissions();
+  const [aiOpen, setAiOpen] = React.useState(false);
+  const [aiPayload, setAiPayload] = React.useState<Record<string, unknown> | null>(null);
+  const { state } = useEmployeeStore();
+  const isReadOnlySwitchedContext = useIsReadOnlySwitchedContext();
+    
+  const currentUser = getCurrentUser(state);
+
+  // Keeps the open dialog's payload in sync with the latest fetched incident
+  // data. `aiPayload` is otherwise a one-time snapshot taken when the button
+  // was clicked, so once a recommendation is saved for this incident, this
+  // lets the dialog see it came from `incidents` rather than staying stuck
+  // with the pre-save snapshot - which would otherwise make the dialog think
+  // no recommendation exists yet and call the AI edge function again on any
+  // future re-open or remount.
+  React.useEffect(() => {
+    if (!aiOpen || !aiPayload?.id) return;
+    const fresh = incidents.find(inc => inc.id === aiPayload.id);
+    if (fresh?.recommended_action && fresh.recommended_action !== aiPayload.recommended_action) {
+      setAiPayload(prev => (prev ? { ...prev, ...fresh, recommended_action: fresh.recommended_action } : prev));
+    }
+  }, [incidents, aiOpen, aiPayload?.id, aiPayload?.recommended_action]);
 
   const handleRowClick = (incidentId: string) => {
     navigate(`/incident/${incidentId}`);
@@ -59,6 +78,7 @@ const LazyIncidentsTable: React.FC<LazyIncidentsTableProps> = ({
 
   // Check if user can edit a specific incident
   const canEditIncident = (incident: IncidentRecord) => {
+    if (isReadOnlySwitchedContext) return false;
     // Don't show edit button for voided incidents (if the property exists and is true)
     if (incident.is_voided) return false;
     
@@ -76,11 +96,11 @@ const LazyIncidentsTable: React.FC<LazyIncidentsTableProps> = ({
   const getStatusBadgeClass = (status: string) => {
     switch (status.toLowerCase()) {
       case 'open':
-        return 'bg-green-100 text-green-800 border-green-200';
+        return 'bg-red-100 text-red-800 border-red-200'; // Open status is red
       case 'in progress':
         return 'bg-yellow-100 text-yellow-800 border-yellow-200';
       case 'closed':
-        return 'bg-gray-100 text-gray-800 border-gray-200';
+        return 'bg-green-100 text-green-800 border-green-200'; // Closed status is green
       default:
         return 'bg-blue-100 text-blue-800 border-blue-200';
     }
@@ -91,149 +111,82 @@ const LazyIncidentsTable: React.FC<LazyIncidentsTableProps> = ({
     return <AlertTriangle className={`h-4 w-4 ${iconClass}`} />;
   };
 
-  const formatDate = (date: Date) => {
-    return new Intl.DateTimeFormat('en-US', {
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric'
-    }).format(date);
-  };
-
   const getSimpleId = (ticketId: string) => {
     return ticketId.split('-').pop() || ticketId;
   };
 
-  // Generate page numbers for pagination
-  const getPageNumbers = () => {
-    if (!pagination) return [];
-    
-    const pageNumbers = [];
-    const maxVisiblePages = 5;
-    const { currentPage, totalPages } = pagination;
-    
-    if (totalPages <= maxVisiblePages) {
-      // Show all pages if there are few
-      for (let i = 1; i <= totalPages; i++) {
-        pageNumbers.push(i);
-      }
-    } else {
-      // Show first page, current page, and pages around it
-      if (currentPage <= 3) {
-        // Near the start
-        for (let i = 1; i <= Math.min(maxVisiblePages, totalPages); i++) {
-          pageNumbers.push(i);
-        }
-        if (totalPages > maxVisiblePages) pageNumbers.push(-1); // Ellipsis
-      } else if (currentPage > totalPages - 3) {
-        // Near the end
-        pageNumbers.push(1, -1); // First page and ellipsis
-        for (let i = Math.max(totalPages - maxVisiblePages + 3, 1); i <= totalPages; i++) {
-          pageNumbers.push(i);
-        }
-      } else {
-        // Middle
-        pageNumbers.push(1, -1); // First page and ellipsis
-        for (let i = currentPage - 1; i <= currentPage + 1; i++) {
-          pageNumbers.push(i);
-        }
-        pageNumbers.push(-1, totalPages); // Ellipsis and last page
-      }
-    }
-    
-    return pageNumbers;
+  const truncate = (text?: string) => {
+    if (!text) return '';
+    return text.length > 10 ? `${text.slice(0, 10)}...` : text;
   };
 
-  // Show loading skeleton during initial load
-  if (loading && incidents.length === 0) {
-    return (
-      <div className="bg-white rounded-lg shadow overflow-hidden">
-        <div className="p-8 text-center">
-          <div className="flex items-center justify-center space-x-2 mb-4">
-            <Loader2 className="h-8 w-8 animate-spin text-blue-600" />
-            <span className="text-lg text-gray-600">Loading incidents...</span>
-          </div>
-        </div>
-        
-        {/* Loading skeleton table */}
-        <div className="overflow-x-auto">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead className="w-[100px]">Ticket #</TableHead>
-                <TableHead>Date</TableHead>
-                <TableHead>Category</TableHead>
-                <TableHead>Priority</TableHead>
-                <TableHead>Facility</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>Created By</TableHead>
-                <TableHead>Assigned to</TableHead>
-                <TableHead className="text-right">Actions</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {Array.from({ length: 5 }).map((_, index) => (
-                <TableRow key={index}>
-                  <TableCell><Skeleton className="h-4 w-16" /></TableCell>
-                  <TableCell><Skeleton className="h-4 w-24" /></TableCell>
-                  <TableCell><Skeleton className="h-4 w-32" /></TableCell>
-                  <TableCell><Skeleton className="h-4 w-20" /></TableCell>
-                  <TableCell><Skeleton className="h-4 w-24" /></TableCell>
-                  <TableCell><Skeleton className="h-6 w-16" /></TableCell>
-                  <TableCell><Skeleton className="h-4 w-28" /></TableCell>
-                  <TableCell><Skeleton className="h-4 w-28" /></TableCell>
-                  <TableCell><Skeleton className="h-8 w-16" /></TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </div>
+  const logIncidentForAi = (e: React.MouseEvent, incident: IncidentRecord) => {
+    e.stopPropagation();
+    const payload: Record<string, unknown> = {
+      id: incident.id,
+      category: incident.category,
+      sub_category: incident.subcategory,
+      facility: incident.facility,
+      location: incident.location,
+      description: incident.description,
+      root_cause: incident.root_cause ?? null,
+      learning_points: incident.learning_points ?? null,
+      action_taken: incident.action_taken ?? null,
+      policy_docs: [],
+    };
+    // Include the full incident object with recommended_action
+    const fullIncident = incidents.find(inc => inc.id === incident.id);
+    setAiPayload({
+      ...payload,
+      ...fullIncident, // Include all incident fields including recommended_action
+      recommended_action: fullIncident?.recommended_action || null
+    });
+    setAiOpen(true);
+  };
+
+
+  // Rendered as a stable sibling of `content` below (not nested inside any
+  // of its branches) so that a background refetch triggered while the
+  // dialog is open - e.g. saving an AI recommendation - doesn't unmount it
+  // and wipe its in-progress fetch/result state, which caused the popup to
+  // flicker and its network call to restart.
+  const aiRecommendationDialog = (
+    <AIRecommendationDialog
+      open={aiOpen}
+      onOpenChange={setAiOpen}
+      incidentJson={aiPayload}
+      incidentId={aiPayload?.id}
+      incident={aiPayload}
+      onRefresh={onRefreshIncidents}
+    />
+  );
+
+  // The loading/empty/table states below are rendered as *children* of one
+  // permanent wrapper div, rather than as separate top-level returns. Radix
+  // reconciles by element type+position, so returning a different root
+  // element (e.g. a Fragment for the loading state vs. a div for the table)
+  // makes it unmount and remount everything below it - including the AI
+  // dialog - purely because the wrapper type changed, even when the dialog
+  // JSX itself is identical across branches. Keeping a single stable root
+  // means the dialog never gets torn down by a loading/empty state flip.
+  let content: React.ReactNode;
+
+  if (loading) {
+    // Show a centered loading spinner for any fetch in progress — initial
+    // load or a pagination page change alike — before new data arrives.
+    content = (
+      <div className="flex items-center justify-center py-20">
+        <Loader text="Loading incidents..." />
       </div>
     );
-  }
-
-  // Show no results message if no incidents and not loading
-  if (incidents.length === 0 && !loading) {
-    return (
-      <div className="bg-white rounded-lg shadow">
+  } else {
+    content = (
+      <>
+      {incidents.length === 0 ? (
         <div className="p-8 text-center">
           <p className="text-gray-500">No incidents found matching your filters</p>
         </div>
-      </div>
-    );
-  }
-
-  console.log('LazyIncidentsTable - Pagination data:', pagination);
-  console.log('LazyIncidentsTable - Has pagination handlers:', { onPageChange: !!onPageChange, onPageSizeChange: !!onPageSizeChange });
-
-  return (
-    <div className="bg-white rounded-lg shadow overflow-hidden">
-      {/* Page size selector */}
-      {pagination && onPageSizeChange && (
-        <div className="px-6 py-4 border-b border-gray-200 flex items-center justify-between">
-          <div className="flex items-center space-x-2">
-            <span className="text-sm text-gray-700">Show</span>
-            <Select 
-              value={pagination.pageSize.toString()} 
-              onValueChange={(value) => onPageSizeChange(parseInt(value))}
-            >
-              <SelectTrigger className="w-20">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="10">10</SelectItem>
-                <SelectItem value="25">25</SelectItem>
-                <SelectItem value="50">50</SelectItem>
-                <SelectItem value="100">100</SelectItem>
-              </SelectContent>
-            </Select>
-            <span className="text-sm text-gray-700">entries</span>
-          </div>
-          <div className="text-sm text-gray-500">
-            Showing {((pagination.currentPage - 1) * pagination.pageSize) + 1} to {Math.min(pagination.currentPage * pagination.pageSize, pagination.totalCount)} of {pagination.totalCount} incidents
-          </div>
-        </div>
-      )}
-
+      ) : (
       <div className="overflow-x-auto">
         <Table>
           <TableHeader>
@@ -300,14 +253,14 @@ const LazyIncidentsTable: React.FC<LazyIncidentsTableProps> = ({
                 <TableCell>
                   <div className="flex items-center text-sm">
                     <User className="h-4 w-4 mr-2 text-gray-500" />
-                    {incident.reportedBy || 'Unknown'}
+                    <span title={incident.reportedBy || ''}>{truncate(incident.reportedBy || 'Unknown')}</span>
                   </div>
                 </TableCell>
                 
                 <TableCell>
                   <div className="flex items-center text-sm">
                     <User className="h-4 w-4 mr-2 text-gray-500" />
-                    {incident.owner || 'Unassigned'}
+                    <span title={incident.owner || ''}>{truncate(incident.owner || 'Unassigned')}</span>
                   </div>
                 </TableCell>
                 
@@ -333,6 +286,18 @@ const LazyIncidentsTable: React.FC<LazyIncidentsTableProps> = ({
                         <span className="sr-only">Edit</span>
                       </Button>
                     )}
+                    {currentUser?.client?.incidentRecommendedActionsEnabled !== false && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-8 w-8 p-0"
+                      title="Recommended Actions"
+                      onClick={(e) => logIncidentForAi(e, incident)}
+                    >
+                      <Sparkles className="h-4 w-4 text-black" />
+                      <span className="sr-only">Recommended Actions</span>
+                    </Button>
+                    )}
                   </div>
                 </TableCell>
               </TableRow>
@@ -340,87 +305,28 @@ const LazyIncidentsTable: React.FC<LazyIncidentsTableProps> = ({
           </TableBody>
         </Table>
       </div>
-      
-      {/* Pagination - Always show when pagination data exists and handlers are provided */}
+      )}
+
+      {/* Pagination */}
       {pagination && onPageChange && (
-        <div className="py-4 border-t">
-          {/* Page info - Always show current page context */}
-          <div className="flex items-center justify-between px-6 mb-3">
-            <div className="text-sm text-gray-600">
-              Page {pagination.currentPage} of {pagination.totalPages}
-            </div>
-            {pagination.totalPages === 1 && (
-              <div className="text-sm text-gray-500">
-                {pagination.totalCount === pagination.pageSize ? 
-                  `All ${pagination.totalCount} records displayed` : 
-                  `Showing all ${pagination.totalCount} records on 1 page`
-                }
-              </div>
-            )}
-          </div>
-          
-          <Pagination>
-            <PaginationContent>
-              <PaginationItem>
-                {pagination.currentPage === 1 ? (
-                  <PaginationPrevious 
-                    aria-disabled="true"
-                    className="pointer-events-none opacity-50"
-                  />
-                ) : (
-                  <PaginationPrevious 
-                    onClick={() => onPageChange(Math.max(pagination.currentPage - 1, 1))}
-                    className="cursor-pointer"
-                  />
-                )}
-              </PaginationItem>
-              
-              {getPageNumbers().map((pageNum, index) => 
-                pageNum === -1 ? (
-                  <PaginationItem key={`ellipsis-${index}`}>
-                    <span className="flex h-10 w-10 items-center justify-center">...</span>
-                  </PaginationItem>
-                ) : (
-                  <PaginationItem key={pageNum}>
-                    <PaginationLink
-                      isActive={pagination.currentPage === pageNum}
-                      onClick={() => onPageChange(pageNum)}
-                      className="cursor-pointer"
-                    >
-                      {pageNum}
-                    </PaginationLink>
-                  </PaginationItem>
-                )
-              )}
-              
-              <PaginationItem>
-                {pagination.currentPage === pagination.totalPages ? (
-                  <PaginationNext 
-                    aria-disabled="true" 
-                    className="pointer-events-none opacity-50"
-                  />
-                ) : (
-                  <PaginationNext 
-                    onClick={() => onPageChange(Math.min(pagination.currentPage + 1, pagination.totalPages))}
-                    className="cursor-pointer"
-                  />
-                )}
-              </PaginationItem>
-            </PaginationContent>
-          </Pagination>
-        </div>
+        <TablePaginationBar
+          currentPage={pagination.currentPage}
+          totalPages={pagination.totalPages}
+          totalCount={pagination.totalCount}
+          pageSize={pagination.pageSize}
+          itemLabel="incidents"
+          onPageChange={onPageChange}
+        />
       )}
-      
-      {/* Loading indicator for page changes */}
-      {loading && incidents.length > 0 && (
-        <div className="text-center py-4 border-t">
-          <div className="flex items-center justify-center space-x-2">
-            <Loader2 className="h-4 w-4 animate-spin" />
-            <span className="text-sm text-gray-500">Loading...</span>
-          </div>
-        </div>
-      )}
-    </div>
+      </>
+    );
+  }
+
+  return (
+    <>
+      {aiRecommendationDialog}
+      {content}
+    </>
   );
 };
 

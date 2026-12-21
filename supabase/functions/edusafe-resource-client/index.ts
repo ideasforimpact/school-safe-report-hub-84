@@ -1,4 +1,5 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+import { getSupabaseUrl, getSupabaseServiceRoleKey } from '../_shared/env.ts'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -13,8 +14,8 @@ Deno.serve(async (req) => {
 
   try {
     const supabaseAdmin = createClient(
-      Deno.env.get('SUPABASE_URL') ?? '',
-      Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '',
+      getSupabaseUrl(),
+      getSupabaseServiceRoleKey(),
       {
         auth: {
           autoRefreshToken: false,
@@ -31,6 +32,8 @@ Deno.serve(async (req) => {
     switch (action) {
       case 'fetch_resources':
         return await fetchResources(supabaseAdmin, data)
+      case 'fetch_titles':
+        return await fetchTitles(supabaseAdmin, data)  
       case 'add_resource':
         return await addResource(supabaseAdmin, data)
       case 'update_resource':
@@ -58,9 +61,49 @@ Deno.serve(async (req) => {
   }
 })
 
-async function fetchResources(supabase: any, { client_id }: { client_id: string }) {
+// Legacy/stored category spellings that belong to a canonical filter tab.
+// e.g. global resources seeded as "guide" must appear under the "guidelines" tab.
+const CATEGORY_ALIASES: Record<string, string[]> = {
+  guidelines: ['guidelines', 'guideline', 'guide', 'guides'],
+  posters: ['posters', 'poster'],
+  forms: ['forms', 'form'],
+  policy: ['policy', 'policies'],
+}
+
+// Applies a case-insensitive category filter that also matches known aliases.
+// Accepts either the canonical key ("guidelines") or any of its aliases ("guide").
+function applyCategoryFilter(query: any, category: string) {
+  const key = category.toLowerCase()
+  const aliases = CATEGORY_ALIASES[key]
+    ?? Object.values(CATEGORY_ALIASES).find((group) => group.includes(key))
+  if (!aliases) return query.ilike('category', category)
+  return query.or(aliases.map((alias) => `category.ilike.${alias}`).join(','))
+}
+
+async function fetchResources(supabase: any, {
+  client_id,
+  search,
+  page,
+  limit,
+  category,
+  owner_type,
+}: {
+  client_id: string
+  search?: string
+  page?: number
+  limit?: number
+  category?: string
+  owner_type?: 'all' | 'saas' | 'organisational'
+}) {
   try {
-    console.log(`Fetching EduSafe resources for client: ${client_id}`)
+    const resolvedOwnerType = owner_type || 'all'
+    const resolvedCategory = category && category.trim() && category.trim().toLowerCase() !== 'all'
+      ? category.trim()
+      : null
+
+    console.log(
+      `Fetching EduSafe resources for client: ${client_id}, search: ${search || 'none'}, category: ${resolvedCategory || 'all'}, owner_type: ${resolvedOwnerType}, page: ${page || 1}, limit: ${limit || 10}`
+    )
     
     // Fetch client info to get client_type_id
     const { data: clientData, error: clientError } = await supabase
@@ -80,28 +123,60 @@ async function fetchResources(supabase: any, { client_id }: { client_id: string 
       )
     }
 
-    // Fetch organizational resources for this client
-    const { data: orgResources, error: orgError } = await supabase
-      .from('edusafe_resources')
-      .select('*')
-      .eq('client_id', client_id)
+    const includeOrg = resolvedOwnerType === 'all' || resolvedOwnerType === 'organisational'
+    const includeGlobal = resolvedOwnerType === 'all' || resolvedOwnerType === 'saas'
 
-    if (orgError) {
-      console.error('Error fetching organizational resources:', orgError)
+    let orgResources: any[] = []
+    let globalResources: any[] = []
+
+    // Fetch organizational resources for this client
+    if (includeOrg) {
+      let orgQuery = supabase
+        .from('edusafe_resources')
+        .select('*, clients(name)')
+        .eq('client_id', client_id)
+
+      if (resolvedCategory) {
+        // Case/whitespace-insensitive match — legacy rows may have inconsistent
+        // category casing that an exact `.eq()` would silently miss.
+        orgQuery = applyCategoryFilter(orgQuery, resolvedCategory)
+      }
+
+      // Search (title/description/category/tags) is applied once, below, after
+      // merging with global resources — tags live only in the JS-side filter,
+      // so narrowing here too would incorrectly exclude tag-only matches.
+      const { data, error: orgError } = await orgQuery
+
+      if (orgError) {
+        console.error('Error fetching organizational resources:', orgError)
+      } else {
+        orgResources = data || []
+      }
     }
 
     // Fetch global resources for this client type
-    const { data: globalResources, error: globalError } = await supabase
-      .from('backoffice_edusafe_resource')
-      .select('*')
-      .eq('client_type_id', clientData.client_type_id)
+    if (includeGlobal) {
+      let globalQuery = supabase
+        .from('backoffice_edusafe_resource')
+        .select('*')
+        .eq('client_type_id', clientData.client_type_id)
 
-    if (globalError) {
-      console.error('Error fetching global resources:', globalError)
+      if (resolvedCategory) {
+        globalQuery = applyCategoryFilter(globalQuery, resolvedCategory)
+      }
+
+      // Search is applied once, below, after merging with org resources.
+      const { data, error: globalError } = await globalQuery
+
+      if (globalError) {
+        console.error('Error fetching global resources:', globalError)
+      } else {
+        globalResources = data || []
+      }
     }
 
-    const allResources = [
-      ...(orgResources || []).map((resource: any) => ({
+    let allResources = [
+      ...orgResources.map((resource: any) => ({
         id: resource.id,
         title: resource.title,
         description: resource.description,
@@ -109,19 +184,21 @@ async function fetchResources(supabase: any, { client_id }: { client_id: string 
         tags: resource.tags || [],
         uploadDate: resource.created_at,
         uploaderId: resource.uploaded_by || '',
-        uploaderName: 'Unknown',
+        uploaderName: resource.clients?.name || clientData.name || 'Unknown',
         ownerType: 'school' as const,
         clientId: resource.client_id,
         resourceType: 'Organisational Resource' as const,
-        document_url: resource.document_url, // Add the document_url field
-        youtube_link: resource.youtube_link, // Add the youtube_link field
+        document_url: resource.document_url,
+        youtube_link: resource.youtube_link,
+        file_size: resource.file_size || null,
         file: {
           name: resource.title,
           url: resource.document_url,
-          type: 'application/pdf'
+          type: 'application/pdf',
+          size: resource.file_size || 0
         }
       })),
-      ...(globalResources || []).map((resource: any) => ({
+      ...globalResources.map((resource: any) => ({
         id: resource.id,
         title: resource.title,
         description: resource.description,
@@ -133,20 +210,48 @@ async function fetchResources(supabase: any, { client_id }: { client_id: string 
         ownerType: 'saas' as const,
         clientId: null,
         resourceType: 'Global Resource' as const,
-        document_url: resource.document_url, // Add the document_url field
-        youtube_link: resource.youtube_link, // Add the youtube_link field
+        document_url: resource.document_url,
+        youtube_link: resource.youtube_link,
+        file_size: resource.file_size || null,
         file: {
           name: resource.title,
           url: resource.document_url,
-          type: 'application/pdf'
+          type: 'application/pdf',
+          size: resource.file_size || 0
         }
       }))
     ]
 
-    console.log(`Found ${allResources.length} total resources (${orgResources?.length || 0} organizational, ${globalResources?.length || 0} global)`)
+    // Sort newest first so pagination is stable
+    allResources.sort((a: any, b: any) =>
+      new Date(b.uploadDate).getTime() - new Date(a.uploadDate).getTime()
+    )
+
+    if (search && search.trim() !== '') {
+      const searchLower = search.trim().toLowerCase()
+      allResources = allResources.filter((resource: any) =>
+        resource.title?.toLowerCase().includes(searchLower) ||
+        resource.description?.toLowerCase().includes(searchLower) ||
+        (Array.isArray(resource.tags) && resource.tags.some((t: string) => t.toLowerCase().includes(searchLower))) ||
+        resource.category?.toLowerCase().includes(searchLower)
+      )
+    }
+
+    const totalCount = allResources.length
+    let paginatedResources = allResources
+    if (page && limit) {
+      const startIndex = (page - 1) * limit
+      const endIndex = startIndex + limit
+      paginatedResources = allResources.slice(startIndex, endIndex)
+    }
+
+    console.log(`Found ${totalCount} total resources (${orgResources.length} organizational, ${globalResources.length} global), returning ${paginatedResources.length} for page ${page || 1}`)
 
     return new Response(
-      JSON.stringify({ resources: allResources }),
+      JSON.stringify({
+        resources: paginatedResources,
+        totalCount: totalCount
+      }),
       { 
         headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
       }
@@ -158,6 +263,46 @@ async function fetchResources(supabase: any, { client_id }: { client_id: string 
       { 
         status: 500, 
         headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
+      }
+    )
+  }
+}
+
+async function fetchTitles(supabase: any, { client_id }: { client_id: string }) {
+  try {
+    console.log(`Fetching EduSafe resource titles for client: ${client_id}`)
+
+    const { data: orgResources, error } = await supabase
+      .from('edusafe_resources')
+      .select('title')
+      .eq('client_id', client_id)
+
+    if (error) {
+      console.error('Error fetching resource titles:', error)
+      return new Response(
+        JSON.stringify({ error: 'Failed to fetch resource titles' }),
+        {
+          status: 500,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+        }
+      )
+    }
+
+    const titles = (orgResources || []).map((resource: any) => resource.title.toLowerCase())
+
+    return new Response(
+      JSON.stringify({ titles }),
+      {
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+      }
+    )
+  } catch (error) {
+    console.error('Error in fetchTitles:', error)
+    return new Response(
+      JSON.stringify({ error: 'Failed to fetch resource titles' }),
+      {
+        status: 500,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' }
       }
     )
   }

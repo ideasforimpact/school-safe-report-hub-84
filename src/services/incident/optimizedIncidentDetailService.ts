@@ -4,14 +4,14 @@ import { IncidentDetail } from './incidentDetailService';
 import { Person, Document, Comment } from '@/types/incident';
 
 // Helper functions for safe type conversion
-const safeArrayCast = <T>(value: any, fallback: T[] = []): T[] => {
+const safeArrayCast = <T>(value: unknown, fallback: T[] = []): T[] => {
   if (Array.isArray(value)) {
     return value as T[];
   }
   return fallback;
 };
 
-const safeObjectCast = <T>(value: any, fallback: T): T => {
+const safeObjectCast = <T>(value: unknown, fallback: T): T => {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     return value as T;
   }
@@ -36,9 +36,11 @@ export const fetchIncidentWithRelationsOptimized = async (incidentId: string): P
         root_cause_analysis,
         action_taken,
         contributing_factor,
+        learning_points,
         documents,
         comments,
         reopen,
+        recommended_action,
         type:incident_report_types(id, name),
         category:incident_categories(id, name),
         subcategory:incident_subcategories(id, name),
@@ -74,10 +76,12 @@ export const fetchIncidentWithRelationsOptimized = async (incidentId: string): P
       client_id: incident.client_id,
       root_cause_analysis: incident.root_cause_analysis,
       action_taken: incident.action_taken,
+      learning_points : incident.learning_points,
       contributing_factor: safeArrayCast(incident.contributing_factor, []),
       documents: safeArrayCast<Document>(incident.documents, []),
       comments: safeArrayCast<Comment>(incident.comments, []),
       reopen: incident.reopen || 0,
+      recommended_action: incident.recommended_action,
       type: safeObjectCast(incident.type, { id: '', name: 'Unknown' }),
       category: safeObjectCast(incident.category, { id: '', name: 'Unknown' }),
       subcategory: safeObjectCast(incident.subcategory, { id: '', name: 'Unknown' }),

@@ -9,12 +9,11 @@ import {
   DialogFooter,
   DialogClose
 } from '@/components/ui/dialog';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { Textarea } from '@/components/ui/textarea';
+import { TextareaWithVoice } from '@/components/ui/textarea-with-voice';
 import { Label } from '@/components/ui/label';
 import { FileText, User, Calendar, CreditCard, MapPin, CheckCircle, Loader2, X } from 'lucide-react';
 import { useEmployeeVerification } from '@/contexts/employee-verification/EmployeeVerificationContext';
@@ -25,7 +24,7 @@ import { useAuth } from '@/contexts/AuthContext';
 interface VoterIdDetailsDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  voterIdDetails: any;
+  voterIdDetails: Record<string, unknown>;
   documentId?: string;
   onVerificationUpdate?: () => void;
   readOnly?: boolean;
@@ -54,7 +53,7 @@ const VoterIdDetailsDialog: React.FC<VoterIdDetailsDialogProps> = ({
 
   // Prepare profile image source if available
   const profileImageSrc = (() => {
-    const value = (voterInfo as any)?.profile_image || (voterInfo as any)?.photo || (voterInfo as any)?.image || (voterInfo as any)?.image_url;
+    const value = (voterInfo as Record<string, unknown>)?.profile_image || (voterInfo as Record<string, unknown>)?.photo || (voterInfo as Record<string, unknown>)?.image || (voterInfo as Record<string, unknown>)?.image_url;
     if (!value || typeof value !== 'string') return undefined;
     if (value.startsWith('http') || value.startsWith('https') || value.startsWith('data:')) return value;
     return `data:image/jpeg;base64,${value}`;
@@ -77,8 +76,29 @@ const VoterIdDetailsDialog: React.FC<VoterIdDetailsDialogProps> = ({
   };
 
   const getAdditionalFields = () => {
-    const excludeKeys = ['id', 'name_v1', 'name_v2', 'name_v3', 'epic_no', 'relation_name', 'relation_type', 'gender', 'age', 
-                        'district_name', 'part_name', 'part_number', 'ac_name', 'pc_name', 'state_name', 'polling_station', 'client_id'];
+    const excludeKeys = [
+      'id',
+      'name_v1',
+      'name_v2',
+      'name_v3',
+      'epic_no',
+      'relation_name',
+      'relation_type',
+      'gender',
+      'age',
+      'district_name',
+      'part_name',
+      'part_number',
+      'ac_name',
+      'pc_name',
+      'state_name',
+      'polling_station',
+      'client_id',
+      // Explicitly hide noisy/unnecessary fields from the popup
+      'additional_check',
+      'ps_lat_long',
+      'rln_name_v3'
+    ];
     return Object.entries(voterInfo).filter(([key]) => !excludeKeys.includes(key) && voterInfo[key] !== null && voterInfo[key] !== undefined);
   };
 
@@ -91,7 +111,7 @@ const VoterIdDetailsDialog: React.FC<VoterIdDetailsDialogProps> = ({
       // Call the voter-verification edge function directly
       const { data, error } = await supabase.functions.invoke('voter-verification', {
         body: {
-          action: 'manualVerify',
+          action: 'approveAfterApi',
           documentId: documentId,
           verification_notes: 'Verified after Voter ID API check',
           verified_by_employee_id: employeeData?.id || user?.id
@@ -191,17 +211,6 @@ const VoterIdDetailsDialog: React.FC<VoterIdDetailsDialogProps> = ({
           <DialogTitle className="flex items-center space-x-2">
             <FileText className="h-5 w-5 text-blue-600" />
             <span>Voter ID Verification Details</span>
-            {isSuccess ? (
-              <Badge className="bg-green-100 text-green-800 border-green-200">
-                <CheckCircle className="h-3.5 w-3.5 mr-1" />
-                Verified
-              </Badge>
-            ) : (
-              <Badge className="bg-red-100 text-red-800 border-red-200">
-                <X className="h-3.5 w-3.5 mr-1" />
-                Failed
-              </Badge>
-            )}
           </DialogTitle>
           <DialogDescription>
             Details retrieved from voter ID verification service
@@ -340,7 +349,7 @@ const VoterIdDetailsDialog: React.FC<VoterIdDetailsDialogProps> = ({
               <Label htmlFor="rejectReason" className="text-sm font-medium">
                 Reason for reject <span className="text-red-500">*</span>
               </Label>
-              <Textarea
+              <TextareaWithVoice
                 id="rejectReason"
                 value={rejectReason}
                 onChange={(e) => setRejectReason(e.target.value)}

@@ -12,11 +12,19 @@ import ClientRow from './ClientRow';
 
 interface ClientListProps {
   clients: Client[];
+  onViewApiCalls: (client: Client) => void;
   onEditClick: (client: Client) => void;
   onDeleteClient: (id: string) => void;
+  canEditClient?: boolean;
 }
 
-const ClientList = ({ clients, onEditClick, onDeleteClient }: ClientListProps) => {
+const ClientList = ({
+  clients,
+  onViewApiCalls,
+  onEditClick,
+  onDeleteClient,
+  canEditClient = true,
+}: ClientListProps) => {
   return (
     <Table>
       <ClientTableHeader />
@@ -32,8 +40,10 @@ const ClientList = ({ clients, onEditClick, onDeleteClient }: ClientListProps) =
             <ClientRow 
               key={client.id}
               client={client}
+              onViewApiCalls={onViewApiCalls}
               onEditClick={onEditClick}
               onDeleteClient={onDeleteClient}
+              canEdit={canEditClient}
             />
           ))
         )}

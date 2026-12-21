@@ -123,6 +123,7 @@ export type Database = {
           assessment_id: number
           assigned_to: string | null
           client_id: string | null
+          closure_attachment: Json | null
           closure_comments: string | null
           completed_by: string | null
           completed_on: string | null
@@ -130,10 +131,14 @@ export type Database = {
           created_by: string | null
           description: string | null
           id: string
+          is_reworked: boolean
           name: string
+          rework_attachments: Json | null
           rework_comments: string | null
           score: number | null
           status: string
+          submit_comment: string | null
+          submit_attachment: Json | null
           target_completion_date: string | null
           template_id: string | null
           updated_at: string
@@ -143,6 +148,7 @@ export type Database = {
           assessment_id?: number
           assigned_to?: string | null
           client_id?: string | null
+          closure_attachment?: Json | null
           closure_comments?: string | null
           completed_by?: string | null
           completed_on?: string | null
@@ -150,10 +156,14 @@ export type Database = {
           created_by?: string | null
           description?: string | null
           id?: string
+          is_reworked?: boolean
           name: string
+          rework_attachments?: Json | null
           rework_comments?: string | null
           score?: number | null
           status?: string
+          submit_comment?: string | null
+          submit_attachment?: Json | null
           target_completion_date?: string | null
           template_id?: string | null
           updated_at?: string
@@ -163,6 +173,7 @@ export type Database = {
           assessment_id?: number
           assigned_to?: string | null
           client_id?: string | null
+          closure_attachment?: Json | null
           closure_comments?: string | null
           completed_by?: string | null
           completed_on?: string | null
@@ -170,10 +181,14 @@ export type Database = {
           created_by?: string | null
           description?: string | null
           id?: string
+          is_reworked?: boolean
           name?: string
+          rework_attachments?: Json | null
           rework_comments?: string | null
           score?: number | null
           status?: string
+          submit_comment?: string | null
+          submit_attachment?: Json | null
           target_completion_date?: string | null
           template_id?: string | null
           updated_at?: string
@@ -325,6 +340,260 @@ export type Database = {
           },
         ]
       }
+      child_audit_aggression: {
+        Row: {
+          active: boolean
+          created_at: string
+          id: string
+          name: string
+          updated_at: string
+        }
+        Insert: {
+          active?: boolean
+          created_at?: string
+          id?: string
+          name: string
+          updated_at?: string
+        }
+        Update: {
+          active?: boolean
+          created_at?: string
+          id?: string
+          name?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      child_audit_behaviour: {
+        Row: {
+          active: boolean
+          created_at: string
+          id: string
+          name: string
+          updated_at: string
+        }
+        Insert: {
+          active?: boolean
+          created_at?: string
+          id?: string
+          name: string
+          updated_at?: string
+        }
+        Update: {
+          active?: boolean
+          created_at?: string
+          id?: string
+          name?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      child_audit_meltdown: {
+        Row: {
+          active: boolean
+          created_at: string
+          id: string
+          name: string
+          updated_at: string
+        }
+        Insert: {
+          active?: boolean
+          created_at?: string
+          id?: string
+          name: string
+          updated_at?: string
+        }
+        Update: {
+          active?: boolean
+          created_at?: string
+          id?: string
+          name?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      child_audit_physical_condition: {
+        Row: {
+          active: boolean
+          created_at: string
+          id: string
+          name: string
+          updated_at: string
+        }
+        Insert: {
+          active?: boolean
+          created_at?: string
+          id?: string
+          name: string
+          updated_at?: string
+        }
+        Update: {
+          active?: boolean
+          created_at?: string
+          id?: string
+          name?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      child_audit_record_audit_log: {
+        Row: {
+          change_type: string
+          changed_at: string
+          changed_by: string
+          changes: Json
+          client_id: string | null
+          created_at: string
+          description: string | null
+          field_changed: string
+          id: string
+          new_value: string | null
+          old_value: string | null
+          record_id: string | null
+        }
+        Insert: {
+          change_type?: string
+          changed_at?: string
+          changed_by: string
+          changes?: Json
+          client_id?: string | null
+          created_at?: string
+          description?: string | null
+          field_changed: string
+          id?: string
+          new_value?: string | null
+          old_value?: string | null
+          record_id?: string | null
+        }
+        Update: {
+          change_type?: string
+          changed_at?: string
+          changed_by?: string
+          changes?: Json
+          client_id?: string | null
+          created_at?: string
+          description?: string | null
+          field_changed?: string
+          id?: string
+          new_value?: string | null
+          old_value?: string | null
+          record_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "child_audit_record_audit_log_client_id_fkey"
+            columns: ["client_id"]
+            isOneToOne: false
+            referencedRelation: "clients"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "child_audit_record_audit_log_record_id_fkey"
+            columns: ["record_id"]
+            isOneToOne: false
+            referencedRelation: "child_audit_records"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      child_audit_records: {
+        Row: {
+          aggression_ids: string[]
+          behaviour_ids: string[]
+          check_type_id: string | null
+          client_id: string
+          created_at: string
+          employee_id: string | null
+          id: string
+          meltdown_occurred: boolean
+          notes: string | null
+          physical_condition_ids: string[]
+          student_id: string
+          updated_at: string
+        }
+        Insert: {
+          aggression_ids?: string[]
+          behaviour_ids?: string[]
+          check_type_id?: string | null
+          client_id: string
+          created_at?: string
+          employee_id?: string | null
+          id?: string
+          meltdown_occurred?: boolean
+          notes?: string | null
+          physical_condition_ids?: string[]
+          student_id: string
+          updated_at?: string
+        }
+        Update: {
+          aggression_ids?: string[]
+          behaviour_ids?: string[]
+          check_type_id?: string | null
+          client_id?: string
+          created_at?: string
+          employee_id?: string | null
+          id?: string
+          meltdown_occurred?: boolean
+          notes?: string | null
+          physical_condition_ids?: string[]
+          student_id?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "child_audit_records_check_type_id_fkey"
+            columns: ["check_type_id"]
+            isOneToOne: false
+            referencedRelation: "child_check_type"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "child_audit_records_client_id_fkey"
+            columns: ["client_id"]
+            isOneToOne: false
+            referencedRelation: "clients"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "child_audit_records_employee_id_fkey"
+            columns: ["employee_id"]
+            isOneToOne: false
+            referencedRelation: "employees"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "child_audit_records_student_id_fkey"
+            columns: ["student_id"]
+            isOneToOne: false
+            referencedRelation: "students"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      child_check_type: {
+        Row: {
+          active: boolean
+          created_at: string
+          id: string
+          name: string
+          updated_at: string
+        }
+        Insert: {
+          active?: boolean
+          created_at?: string
+          id?: string
+          name: string
+          updated_at?: string
+        }
+        Update: {
+          active?: boolean
+          created_at?: string
+          id?: string
+          name?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
       client_modules: {
         Row: {
           access_level: Json
@@ -388,6 +657,83 @@ export type Database = {
         }
         Relationships: []
       }
+      client_ai_features: {
+        Row: {
+          id: string
+          client_id: string
+          feature_key: string
+          enabled: boolean
+          created_at: string
+          updated_at: string
+        }
+        Insert: {
+          id?: string
+          client_id: string
+          feature_key: string
+          enabled?: boolean
+          created_at?: string
+          updated_at?: string
+        }
+        Update: {
+          id?: string
+          client_id?: string
+          feature_key?: string
+          enabled?: boolean
+          created_at?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "client_ai_features_client_id_fkey"
+            columns: ["client_id"]
+            isOneToOne: false
+            referencedRelation: "clients"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      client_mappings: {
+        Row: {
+          access_level: Database["public"]["Enums"]["client_mapping_access_level"]
+          active: boolean
+          created_at: string
+          head_office_id: string
+          id: string
+          sub_client_id: string
+        }
+        Insert: {
+          access_level?: Database["public"]["Enums"]["client_mapping_access_level"]
+          active?: boolean
+          created_at?: string
+          head_office_id: string
+          id?: string
+          sub_client_id: string
+        }
+        Update: {
+          access_level?: Database["public"]["Enums"]["client_mapping_access_level"]
+          active?: boolean
+          created_at?: string
+          head_office_id?: string
+          id?: string
+          sub_client_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "client_mappings_head_office_id_fkey"
+            columns: ["head_office_id"]
+            isOneToOne: false
+            referencedRelation: "clients"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "client_mappings_sub_client_id_fkey"
+            columns: ["sub_client_id"]
+            isOneToOne: false
+            referencedRelation: "clients"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       clients: {
         Row: {
           active: boolean
@@ -399,6 +745,7 @@ export type Database = {
           creation_date: string
           email: string | null
           id: string
+          is_head_office: boolean
           institution_type: string | null
           logo: string | null
           name: string
@@ -415,6 +762,7 @@ export type Database = {
           creation_date?: string
           email?: string | null
           id?: string
+          is_head_office?: boolean
           institution_type?: string | null
           logo?: string | null
           name: string
@@ -431,6 +779,7 @@ export type Database = {
           creation_date?: string
           email?: string | null
           id?: string
+          is_head_office?: boolean
           institution_type?: string | null
           logo?: string | null
           name?: string
@@ -761,6 +1110,7 @@ export type Database = {
       }
       employees: {
         Row: {
+          aadhar_verified_name: string | null
           client_id: string | null
           created_at: string
           department: string
@@ -777,6 +1127,7 @@ export type Database = {
           user_id: string | null
         }
         Insert: {
+          aadhar_verified_name?: string | null
           client_id?: string | null
           created_at?: string
           department: string
@@ -793,6 +1144,7 @@ export type Database = {
           user_id?: string | null
         }
         Update: {
+          aadhar_verified_name?: string | null
           client_id?: string | null
           created_at?: string
           department?: string
@@ -1231,6 +1583,8 @@ export type Database = {
           assigned_to: string | null
           category_id: string | null
           client_id: string | null
+          client_type_id: string | null
+          closure_attachments: Json
           comments: Json | null
           contributing_factor: Json | null
           created_at: string
@@ -1256,6 +1610,8 @@ export type Database = {
           assigned_to?: string | null
           category_id?: string | null
           client_id?: string | null
+          client_type_id?: string | null
+          closure_attachments?: Json
           comments?: Json | null
           contributing_factor?: Json | null
           created_at?: string
@@ -1281,6 +1637,8 @@ export type Database = {
           assigned_to?: string | null
           category_id?: string | null
           client_id?: string | null
+          client_type_id?: string | null
+          closure_attachments?: Json
           comments?: Json | null
           contributing_factor?: Json | null
           created_at?: string
@@ -1739,6 +2097,8 @@ export type Database = {
           last_name: string
           employee_id: string
           is_super_admin: boolean
+          department: string
+          employee_type: string
         }[]
       }
       get_masked_document_number: {
@@ -1809,7 +2169,7 @@ export type Database = {
       }
     }
     Enums: {
-      [_ in never]: never
+      client_mapping_access_level: "read_only" | "read_write_delete"
     }
     CompositeTypes: {
       [_ in never]: never

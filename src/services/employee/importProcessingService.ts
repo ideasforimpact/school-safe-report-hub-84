@@ -3,7 +3,9 @@ import { Employee } from '@/contexts/employee/types';
 import { ModulePermissions } from '@/contexts/auth/types';
 import { RawEmployeeData, ImportResult } from './types/importTypes';
 import { supabase } from '@/integrations/supabase/client';
-import { checkEmployeeIdExists } from './employeeValidationService';
+import { checkBulkDuplicates } from './employeeValidationService';
+import { normalizePanNumber } from './utils/excelProcessingUtils';
+import { capitalizeWords } from '@/lib/formatUtils';
 
 // List of demo emails that can bypass authentication requirements
 const DEMO_EMAILS = [
@@ -25,7 +27,8 @@ export const processEmployeeData = async (rawData: RawEmployeeData[], clientId?:
     updatedCount: 0
   };
 
-  console.log("Processing employee data:", rawData);
+  // #974: rows carry full Aadhaar/PAN numbers, so log only the count
+  console.log("Processing employee data:", rawData?.length, "rows");
   console.log("Using clientId:", clientId); // Log clientId for debugging
   
   try {
@@ -33,32 +36,63 @@ export const processEmployeeData = async (rawData: RawEmployeeData[], clientId?:
     console.log("Pre-validating Employee IDs for duplicates...");
     const validationErrors: string[] = [];
     const validEmployees: RawEmployeeData[] = [];
-    
+
+    // Look up all Employee IDs in the file at once instead of one request per
+    // row — avoids firing N sequential `employees` lookups against the DB.
+    const employeeIdsInFile = rawData
+      .map(row => row.employeeId)
+      .filter(id => id !== undefined && id !== null && String(id).trim() !== '')
+      .map(id => String(id).trim());
+    let existingEmployeeIds = new Set<string>();
+    if (clientId && employeeIdsInFile.length > 0) {
+      const { duplicateEmployeeIds } = await checkBulkDuplicates(employeeIdsInFile, [], clientId);
+      existingEmployeeIds = new Set(duplicateEmployeeIds);
+    }
+
     for (let i = 0; i < rawData.length; i++) {
       const row = rawData[i];
       
       try {
-        // Ensure all required fields are present
-        const requiredFields = ['employeeId', 'firstName', 'lastName', 'email', 'employeeType', 'department', 'joiningDate', 'status'];
+        // Required fields (email, employeeType, department are optional)
+        const requiredFields = ['employeeId', 'firstName', 'lastName', 'joiningDate', 'status'];
         const missingFields = requiredFields.filter(field => {
           const value = row[field];
           return value === undefined || value === null || 
                 (typeof value === 'string' && value.trim() === '') ||
                 value === 0;
         });
-        
+        // Strip all non-digit separators (spaces, dashes, etc.) before checking
+        // length/format — this must match what the Verify step (excelValidationUtils.ts)
+        // already accepted, otherwise a value that passed Verify can be silently
+        // dropped here instead of imported.
+        const rawAadhar = row.aadharNo ? String(row.aadharNo).replace(/\D/g, '') : '';
+        const rawEsi = row.esiNo ? String(row.esiNo).replace(/\D/g, '') : '';
+        const rawPf = row.pfNo ? String(row.pfNo).replace(/\D/g, '') : '';
+
+        if (rawAadhar && !/^\d{12}$/.test(rawAadhar)) {
+          validationErrors.push(`Row ${i + 2}: Aadhaar number must contain only numbers and be exactly 12 digits`);
+          continue;
+        }
+
+        if (rawEsi && !/^\d{10}$/.test(rawEsi)) {
+          validationErrors.push(`Row ${i + 2}: ESI number must contain only numbers and be exactly 10 digits`);
+          continue;
+        }
+
+        if (rawPf && !/^\d{12}$/.test(rawPf)) {
+          validationErrors.push(`Row ${i + 2}: PF number must contain only numbers and be exactly 12 digits`);
+          continue;
+        }
+
         if (missingFields.length > 0) {
           validationErrors.push(`Row ${i + 2}: Missing required fields: ${missingFields.join(', ')}`);
           continue;
         }
         
         // Check if Employee ID already exists for this client
-        if (clientId) {
-          const employeeIdExists = await checkEmployeeIdExists(String(row.employeeId).trim(), clientId);
-          if (employeeIdExists) {
-            validationErrors.push(`Row ${i + 2}: Employee ID '${row.employeeId}' already exists for this client`);
-            continue;
-          }
+        if (clientId && existingEmployeeIds.has(String(row.employeeId).trim())) {
+          validationErrors.push(`Row ${i + 2}: Employee ID '${row.employeeId}' already exists for this client`);
+          continue;
         }
         
         // If we get here, the employee data is valid
@@ -70,19 +104,13 @@ export const processEmployeeData = async (rawData: RawEmployeeData[], clientId?:
       }
     }
     
-    // Add validation errors to result
+    // Add validation errors to result. These are surfaced to the user once,
+    // via showImportResultNotifications after this function returns — do not
+    // toast them here too, or every error shows up twice.
     result.errors = validationErrors;
     result.errorCount = validationErrors.length;
-    
-    // If there are validation errors, show them but continue with valid employees
     if (validationErrors.length > 0) {
       console.warn(`Found ${validationErrors.length} validation errors:`, validationErrors);
-      
-      if (validationErrors.length <= 5) {
-        validationErrors.forEach(error => toast.error(error));
-      } else {
-        toast.error(`Found ${validationErrors.length} validation errors. Check console for details.`);
-      }
     }
     
     // If no valid employees after validation, return early
@@ -107,32 +135,57 @@ export const processEmployeeData = async (rawData: RawEmployeeData[], clientId?:
         transportSafetyAdmin: true,
         eduSafeResourceAccess: false
       };
-      
+      const cleanAadharNo = row.aadharNo
+      ? String(row.aadharNo).replace(/\D/g, '')
+      : null;
+
+      const cleanEsiNo = row.esiNo
+        ? String(row.esiNo).replace(/\D/g, '')
+        : null;
+
+      const cleanPfNo = row.pfNo
+        ? String(row.pfNo).replace(/\D/g, '')
+        : null;
+      const cleanPanNo = row.panNo ? normalizePanNumber(String(row.panNo)) : null;
       // Create default module access payload with Dashboard module
-      const defaultModuleAccessPayload = [
-        {
-          name: "Dashboard",
-          key: "user",
-          module_id: "f84132f7-48e0-45f1-ad3a-59e794ac9a8d",
-          employeeId: String(row.employeeId).trim()
-        }
-      ];
       
       // Add default module permissions to each employee record
       // and normalize/validate employee data fields
       return {
-        employeeId: String(row.employeeId).trim(),  // Ensure trimmed values for comparison
-        firstName: String(row.firstName),
-        lastName: String(row.lastName),
-        email: String(row.email),
+        employeeId: String(row.employeeId).trim(),
+        firstName: capitalizeWords(String(row.firstName).trim()),
+        lastName: capitalizeWords(String(row.lastName).trim()),
+        email: row.email != null && String(row.email).trim() !== '' ? String(row.email).trim() : undefined,
         phone: row.phone ? String(row.phone) : undefined,
-        employeeType: String(row.employeeType),
-        department: String(row.department),
+        employeeType: row.employeeType != null && String(row.employeeType).trim() !== '' ? String(row.employeeType).trim() : undefined,
+        department: row.department != null && String(row.department).trim() !== '' ? String(row.department).trim() : undefined,
+        designation: row.designation != null ? String(row.designation) : undefined,
         joiningDate: String(row.joiningDate),
         status: String(row.status),
-        clientId: clientId, // Ensure clientId is passed through
+        clientId: clientId,
         modulePermissions: modulePermissions,
-        moduleAccessPayload: defaultModuleAccessPayload // Add default module access payload
+        moduleAccessPayload: Array.isArray(row.moduleAccessPayload)
+          ? row.moduleAccessPayload
+          : [],
+        // Personal Details
+        middleName: row.middleName,
+        fatherName: row.fatherName,
+        gender: row.gender,
+        dob: row.dob,
+        religion: row.religion,
+        nationality: row.nationality,
+        bloodGroup: row.bloodGroup,
+        residenceAddress: row.residenceAddress,
+        staffId: row.staffId,
+        experience: row.experience,
+        qualification: row.qualification,
+        // Professional Other Details
+        aadharNo: cleanAadharNo,
+        panNo: cleanPanNo,
+        esiNo: cleanEsiNo,
+        pfNo: cleanPfNo,
+        exitDate: row.resigningOrTerminationDate,
+        biometricUserId: row.biometricUserId,
       };
     });
     
@@ -165,9 +218,8 @@ export const processEmployeeData = async (rawData: RawEmployeeData[], clientId?:
       updateExisting: true  // Flag to ensure we update existing employees
     };
     
-    // Log the request body as a string to verify its content
-    console.log("Request payload:", requestBody);
-    console.log("Request payload stringified:", JSON.stringify(requestBody));
+    // #974: payload carries full Aadhaar/PAN numbers, so don't log it
+    console.log("Request payload:", { operation: requestBody.operation, employees: requestBody.employees?.length });
     
     // Use Supabase functions invoke method instead of direct fetch
     // This automatically handles authentication
@@ -252,20 +304,26 @@ export const processEmployeeData = async (rawData: RawEmployeeData[], clientId?:
         console.log("Using service role key for API call");
       }
       
-      console.log("Calling function with URL:", 'https://ybvxkiubnnixntghojyy.supabase.co/functions/v1/employee-management');
+      const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
+      if (!supabaseUrl) {
+        throw new Error('VITE_SUPABASE_URL is not set');
+      }
+      console.log("Calling function with URL:", `${supabaseUrl}/functions/v1/employee-management`);
       console.log("Headers:", JSON.stringify(headers));
       
       // Using fetch with prepared headers
-      const response = await fetch('https://ybvxkiubnnixntghojyy.supabase.co/functions/v1/employee-management', {
+      const response = await fetch(`${supabaseUrl}/functions/v1/employee-management`, {
         method: 'POST',
         headers,
         body: JSON.stringify(requestBody)
       });
       
       if (!response.ok) {
-        const errorData = await response.json().catch(() => ({ message: "Unknown error" }));
+        const errorData = await response.json().catch(() => ({ error: "Unknown error" }));
         console.error(`Function call failed with status ${response.status}:`, errorData);
-        throw new Error(`Bulk operation failed with status ${response.status}: ${errorData.message || 'Unknown error'}`);
+        // The edge function returns { error, details }, not { message } — read the
+        // field it actually sends, otherwise the real error is always discarded.
+        throw new Error(`Bulk operation failed with status ${response.status}: ${errorData.details || errorData.error || 'Unknown error'}`);
       }
       
       const responseData = await response.json();
@@ -328,7 +386,23 @@ export const processEmployeeData = async (rawData: RawEmployeeData[], clientId?:
 /**
  * Transform database employee data to match frontend Employee type
  */
-const transformEmployeeData = (dbEmployee: any): Employee => {
+interface BulkImportEmployeeResponse {
+  id: string;
+  employee_id: string;
+  first_name: string;
+  last_name: string;
+  email: string;
+  employee_type: string;
+  department: string;
+  joining_date: string;
+  status: string;
+  modulePermissions?: ModulePermissions;
+  client_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+const transformEmployeeData = (dbEmployee: BulkImportEmployeeResponse): Employee => {
   // Default module permissions that will be applied if not provided in the database record
   const defaultModulePermissions: ModulePermissions = {
     superAdmin: false,
@@ -384,10 +458,10 @@ export const showImportResultNotifications = (result: ImportResult): void => {
     });
     
     // If there are more errors, show summary
-    if (result.errors.length > 2) {
-      const remainingCount = result.errors.length - 2;
-      toast.error(`${remainingCount} additional error${remainingCount > 1 ? 's' : ''} occurred. Check console for full details.`);
-    }
+    // if (result.errors.length > 2) {
+    //   const remainingCount = result.errors.length - 2;
+    //   toast.error(`${remainingCount} additional error${remainingCount > 1 ? 's' : ''} occurred. Check console for full details.`);
+    // }
   }
 };
 

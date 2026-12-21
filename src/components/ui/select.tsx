@@ -116,9 +116,10 @@ const SelectItem = React.forwardRef<
     inset?: boolean
   }
 >(({ className, children, value = "", ...props }, ref) => {
-  // Ensure we never have empty values - use a generated unique value if value is empty
-  const safeValue = value ? value : `generated-${Math.random().toString(36).substring(2, 9)}`;
-  
+  // Use a stable placeholder for empty values to keep Radix Select selection consistent.
+  const generatedId = React.useId();
+  const safeValue = value ? value : `empty-${generatedId}`;
+
   return (
     <SelectPrimitive.Item
       ref={ref}

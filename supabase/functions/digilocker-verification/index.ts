@@ -1,5 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+import { getSupabaseUrl, getSupabaseAnonKey } from '../_shared/env.ts'
+import { maskIdFieldsDeep } from '../_shared/docNumberCrypto.ts'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -17,8 +19,8 @@ serve(async (req) => {
     
     // Initialize Supabase client
     const supabaseClient = createClient(
-      Deno.env.get('SUPABASE_URL') ?? '',
-      Deno.env.get('SUPABASE_ANON_KEY') ?? '',
+      getSupabaseUrl(),
+      getSupabaseAnonKey(),
       {
         global: {
           headers: { Authorization: req.headers.get('Authorization')! },
@@ -89,7 +91,7 @@ async function handleInitialize(payload: any, supabaseClient: any) {
       throw new Error(`API returned non-JSON response. Status: ${response.status}. Content-Type: ${contentType}`)
     }
 
-    const data = await response.json()
+    const data = maskIdFieldsDeep(await response.json()) // #974: mask Aadhaar number
     console.log('DigiLocker API response data:', data)
     
     if (!data.success) {
@@ -168,7 +170,7 @@ async function handleDownloadAadhaar(payload: any, supabaseClient: any) {
       throw new Error(`API returned non-JSON response. Status: ${response.status}. Content-Type: ${contentType}`)
     }
 
-    const data = await response.json()
+    const data = maskIdFieldsDeep(await response.json()) // #974: mask Aadhaar number
     console.log('DigiLocker download response data:', data)
     
     if (!data.success) {
@@ -215,7 +217,7 @@ async function handleDownloadAadhaar(payload: any, supabaseClient: any) {
         .from('employee_documents')
         .update({
           api_verification_status: 'failed',
-          api_verification_date: new Date().toISOString()
+          api_verification_date: null
         })
         .eq('id', documentId)
     }

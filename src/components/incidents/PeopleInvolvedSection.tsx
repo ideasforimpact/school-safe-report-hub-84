@@ -1,18 +1,89 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Person } from '@/types/incident';
 import { Student } from '@/types/student';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/auth/useAuth';
-import { toast } from 'sonner';
-import { Search } from 'lucide-react';
+import { Search, Plus } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { FormErrors } from '@/hooks/incident-form/useIncidentFormValidation';
+import AddStudentDialog from '@/components/students/AddStudentDialog';
+import { useClientIntegrationEnabled } from '@/hooks/useClientIntegrationEnabled';
+import StudentOriginBadge from '@/components/common/StudentOriginBadge';
+import { NOTES_MAX_LENGTH } from '../constants';
+
+/** Student as returned by the edge function or transformClientStudent */
+interface ApiStudent {
+  id: string;
+  student_id: string | null;
+  name: string;
+  gender: string | null;
+  email: string | null;
+  status: string | null;
+  grade_id: string | null;
+  section_id: string | null;
+  client_id: string | null;
+  external_client_id?: string | null;
+  grades: { id: string | null; name: string } | null;
+  sections: { id: string | null; name: string } | null;
+  is_external: boolean;
+  // Legacy fields kept for backward compat
+  studentId?: string;
+  grade?: string;
+  section?: string;
+  isExternal?: boolean;
+}
+
+/** Data passed as additionalFields when a student is selected */
+interface StudentInfo {
+  id: string | null;
+  student_id: string | null;
+  name: string;
+  is_external: boolean;
+  gender: string | null;
+  email: string | null;
+  status: string | null;
+  grade_id: string | null;
+  section_id: string | null;
+  client_id: string | null;
+  grades: { id: string | null; name: string } | null;
+  sections: { id: string | null; name: string } | null;
+  external_client_id?: string | null;
+  external_student_id?: string | null;
+}
+
+/** Sentinel option: user must type more characters */
+interface MinCharsOption {
+  id: 'min-chars';
+  name: string;
+  isMinCharsMessage: true;
+}
+/** Sentinel option: API search in progress */
+interface LoadingOption {
+  id: 'loading';
+  name: string;
+  isLoading: true;
+}
+/** Sentinel option: no results found */
+interface NoStudentOption {
+  id: 'no-student-found';
+  name: string;
+  isNoStudentOption: true;
+}
+/** Sentinel option: add new student link */
+interface AddStudentOption {
+  id: 'add-student';
+  name: string;
+  isAddOption: true;
+}
+
+type StudentDropdownOption = ApiStudent | MinCharsOption | LoadingOption | NoStudentOption | AddStudentOption;
 
 interface UserBasicInfo {
   id: string;
   firstName: string;
   lastName: string;
   name: string;
+  email?: string;
 }
 
 interface Employee {
@@ -20,16 +91,18 @@ interface Employee {
   firstName: string;
   lastName: string;
   email: string;
+  aadharVerifiedName?: string;
 }
 
 interface PeopleInvolvedSectionProps {
   peopleInvolved: Person[];
-  onPersonChange: (index: number, field: string, value: string) => void;
+  onPersonChange: (index: number, field: string, value: string, additionalFields?: Record<string, string>) => void;
   onAddPerson: () => void;
   onRemovePerson: (index: number) => void;
   students: Student[];
   employees: UserBasicInfo[];
   errors?: FormErrors;
+  onStudentAdded?: () => void;
 }
 
 const PeopleInvolvedSection: React.FC<PeopleInvolvedSectionProps> = ({
@@ -39,147 +112,288 @@ const PeopleInvolvedSection: React.FC<PeopleInvolvedSectionProps> = ({
   onRemovePerson,
   students,
   employees,
-  errors = {}
+  errors = {},
+  onStudentAdded
 }) => {
   const { employeeData } = useAuth();
-  const [staffMembers, setStaffMembers] = useState<Employee[]>([]);
+  const { isIntegrationEnabled } = useClientIntegrationEnabled();
+  const staffMembers = useMemo<Employee[]>(
+    () =>
+      employees.map((employee) => ({
+        id: employee.id,
+        firstName: employee.firstName,
+        lastName: employee.lastName,
+        email: employee.email || '',
+      })),
+    [employees]
+  );
   const [fetchedStudents, setFetchedStudents] = useState<Student[]>([]);
-  const [isLoadingStaff, setIsLoadingStaff] = useState(false);
-  const [isLoadingStudents, setIsLoadingStudents] = useState(false);
+  const isLoadingStaff = false;
+  const isLoadingStudents = false;
   
   // Get client type from auth context
   const clientType = employeeData?.client?.client_type?.key || employeeData?.clientType?.key || '';
-  const isSchoolClient = clientType.toLowerCase() === 'school';
-  
-  console.log('Auth employeeData in incidents:', employeeData);
-  console.log('Client type from auth:', clientType);
-  console.log('Is school client:', isSchoolClient);
-  
+  const showStudentRole = clientType.toLowerCase() === 'school' || clientType.toLowerCase() === 'institute';
+
+
   // State for search functionality
   const [searchQueries, setSearchQueries] = useState<Record<number, string>>({});
   const [isSearching, setIsSearching] = useState<Record<number, boolean>>({});
+  const [searchResults, setSearchResults] = useState<Record<number, Student[]>>({});
+  const [isSearchingAPI, setIsSearchingAPI] = useState<Record<number, boolean>>({});
+  const [searchTimeouts, setSearchTimeouts] = useState<Record<number, NodeJS.Timeout>>({});
+  
+  // State for AddStudentDialog
+  const [isAddStudentDialogOpen, setIsAddStudentDialogOpen] = useState(false);
+  const [currentPersonIndex, setCurrentPersonIndex] = useState<number | null>(null);
+  const [currentPersonData, setCurrentPersonData] = useState<Person | null>(null);
+  const [hadSearchQuery, setHadSearchQuery] = useState(false);
 
-  // Fetch client type information
+  // Internal students always belong to this client regardless of linked status -
+  // linking only adds the connected school's students on top of them.
   useEffect(() => {
-    const fetchClientType = async () => {
-      if (!employeeData?.clientId) return;
+    setFetchedStudents(students || []);
+  }, [students]);
 
-      try {
-        const { data: clientData, error } = await supabase
-          .from('clients')
-          .select('institution_type')
-          .eq('id', employeeData.clientId)
-          .single();
+  // Log when people are added
+  useEffect(() => {
+    console.log('[PeopleInvolvedSection] People involved updated:', {
+      count: peopleInvolved.length,
+      people: peopleInvolved.map((p, idx) => ({
+        index: idx,
+        role: p.role,
+        name: p.name
+      })),
+      fetchedStudentsCount: fetchedStudents.length
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [peopleInvolved.length, fetchedStudents.length]);
 
-        if (error) {
-          console.error('Error fetching client type:', error);
-          return;
-        }
+  // Search students using edge function
+  const searchStudentsAPI = useCallback(async (searchTerm: string, clientId: string) => {
+    if (!searchTerm || searchTerm.length < 3) {
+      return [];
+    }
 
-        console.log('Fetched client data:', clientData);
-      } catch (error) {
-        console.error('Error fetching client type:', error);
+    try {
+      // POST with the search term/client_id in the body, matching the pattern used
+      // by the other list/search edge functions in this project (e.g. list-assessments)
+      // rather than GET with query params.
+      const { data: result, error } = await supabase.functions.invoke('search-students', {
+        method: 'POST',
+        body: { search: searchTerm, client_id: clientId },
+      });
+
+      if (error) {
+        console.error('[Search Students] API error:', error);
+        return [];
       }
-    };
 
-    fetchClientType();
-  }, [employeeData?.clientId]);
-
-  // Fetch staff members when component mounts
-  useEffect(() => {
-    const fetchStaffMembers = async () => {
-      if (!employeeData?.clientId) return;
-
-      try {
-        setIsLoadingStaff(true);
-        const { data: staffData, error } = await supabase
-          .from('employees')
-          .select('id, first_name, last_name, email')
-          .eq('client_id', employeeData.clientId)
-          .eq('status', true);
-
-        if (error) {
-          console.error('Error fetching staff members:', error);
-          toast.error('Failed to load staff members');
-          return;
-        }
-
-        const mappedStaff = staffData.map(emp => ({
-          id: emp.id,
-          firstName: emp.first_name,
-          lastName: emp.last_name,
-          email: emp.email
-        }));
-
-        setStaffMembers(mappedStaff);
-      } catch (error) {
-        console.error('Error fetching staff members:', error);
-        toast.error('Failed to load staff members');
-      } finally {
-        setIsLoadingStaff(false);
-      }
-    };
-
-    fetchStaffMembers();
-  }, [employeeData?.clientId]);
-
-  // Fetch students filtered by client_id
-  useEffect(() => {
-    const fetchStudents = async () => {
-      if (!employeeData?.clientId) return;
-
-      try {
-        setIsLoadingStudents(true);
-        const { data: studentData, error } = await supabase
-          .from('students')
-          .select('id, student_id, name, grade, section, campus')
-          .eq('client_id', employeeData.clientId);
-
-        if (error) {
-          console.error('Error fetching students:', error);
-          toast.error('Failed to load students');
-          return;
-        }
-
-        const mappedStudents = studentData.map(student => ({
+      if (result?.success && Array.isArray(result.data)) {
+        // Return data in the same format as transformStudent from edge function
+        // This ensures consistent format for both internal and external students
+        return result.data.map((student: ApiStudent) => ({
           id: student.id,
-          studentId: student.student_id,
+          student_id: student.student_id, // Keep original field name from API
           name: student.name,
-          grade: student.grade,
-          section: student.section,
-          campus: student.campus,
+          gender: student.gender || null,
+          email: student.email || null,
+          status: student.status || null,
+          grade_id: student.grade_id,
+          section_id: student.section_id,
+          client_id: student.client_id,
+          external_client_id: student.external_client_id || null, // Include external_client_id from API response
+          grades: student.grades || null,
+          sections: student.sections || null,
+          is_external: student.is_external || false,
+          // Also include legacy fields for backward compatibility
+          studentId: student.student_id,
+          grade: student.grades?.name || '',
+          section: student.sections?.name || '',
+          campus: '',
+          isExternal: student.is_external || false,
           createdAt: new Date(),
           updatedAt: new Date()
         }));
-
-        setFetchedStudents(mappedStudents);
-      } catch (error) {
-        console.error('Error fetching students:', error);
-        toast.error('Failed to load students');
-      } finally {
-        setIsLoadingStudents(false);
       }
-    };
 
-    fetchStudents();
-  }, [employeeData?.clientId]);
+      return [];
+    } catch (error) {
+      console.error('[Search Students] Error calling API:', error);
+      return [];
+    }
+  }, []);
 
   const handleSearch = (index: number, value: string, role: string) => {
     setSearchQueries(prev => ({ ...prev, [index]: value }));
     setIsSearching(prev => ({ ...prev, [index]: true }));
+
+    // Clear previous timeout
+    if (searchTimeouts[index]) {
+      clearTimeout(searchTimeouts[index]);
+    }
+
+    // For Student role, use edge function search. `fetchedStudents` is only the
+    // client's first page of students (see StudentContext.fetchStudents' default
+    // pageSize), not the full roster, so this call is needed for a correct search
+    // regardless of integration status - integration only adds external results on top.
+    if (role === 'Student' && employeeData?.clientId) {
+      if (value.length < 3) {
+        // Clear search results if less than 3 characters
+        setSearchResults(prev => ({ ...prev, [index]: [] }));
+        setIsSearchingAPI(prev => ({ ...prev, [index]: false }));
+        return;
+      }
+
+      // Set loading state
+      setIsSearchingAPI(prev => ({ ...prev, [index]: true }));
+
+      // Debounce API call (500ms delay)
+      const timeout = setTimeout(async () => {
+        const results = await searchStudentsAPI(value, employeeData.clientId);
+        setSearchResults(prev => ({ ...prev, [index]: results }));
+        setIsSearchingAPI(prev => ({ ...prev, [index]: false }));
+      }, 500);
+
+      setSearchTimeouts(prev => ({ ...prev, [index]: timeout }));
+    }
   };
+
+  // Cleanup timeouts on unmount
+  useEffect(() => {
+    return () => {
+      Object.values(searchTimeouts).forEach(timeout => {
+        if (timeout) clearTimeout(timeout);
+      });
+    };
+  }, [searchTimeouts]);
 
   const handleSelectPerson = (index: number, person: Employee | Student, role: string) => {
     if (role === 'Staff') {
       const staff = person as Employee;
-      onPersonChange(index, 'name', `${staff.firstName} ${staff.lastName}`);
+      // Update both name and id in a single atomic update
+      const additionalFields = {
+        ...(staff.id ? { id: staff.id } : {}),
+        ...(staff.aadharVerifiedName ? { aadhar_verified_name: staff.aadharVerifiedName } : {})
+      };
+      onPersonChange(index, 'name', staff.aadharVerifiedName || `${staff.firstName} ${staff.lastName}`, additionalFields);
     } else {
-      const student = person as Student;
-      // For students, store the name with student ID for better identification
-      onPersonChange(index, 'name', `${student.name} (${student.studentId})`);
+      const student = person as ApiStudent;
+
+      // Check if this is an external student (from API) or internal student (from client-side)
+      const isExternal = student.is_external === true || student.isExternal === true;
+
+      // Prepare all student information - use all available fields from the student object
+      const studentInfo: StudentInfo = {
+        id: student.id || null,
+        student_id: student.student_id || student.studentId || null,
+        name: student.name,
+        is_external: isExternal ? true : false, // Explicitly set to false for internal students
+        // Include all fields from the student object
+        gender: student.gender || null,
+        email: student.email || null,
+        status: student.status || null,
+        grade_id: student.grade_id || null,
+        section_id: student.section_id || null,
+        client_id: student.client_id || employeeData?.clientId || null,
+        grades: student.grades || (student.grade ? { id: null, name: student.grade } : null),
+        sections: student.sections || (student.section ? { id: null, name: student.section } : null),
+      };
+      
+      // For external students, always include external_client_id and external_student_id from the API response
+      if (isExternal) {
+        studentInfo.external_client_id = student.external_client_id || null;
+        // external_student_id is the original student ID from the external system (stored as 'id' in the student object)
+        studentInfo.external_student_id = student.id || null;
+      }
+      
+      // Update name with student ID in parentheses
+      const studentId = student.student_id || student.studentId || '';
+      const displayName = studentId ? `${student.name} (${studentId})` : student.name;
+      
+      console.log('[PeopleInvolvedSection] Selected student:', {
+        student,
+        studentInfo,
+        isExternal,
+        displayName
+      });
+      
+      // Pass all student information as additional fields
+      onPersonChange(index, 'name', displayName, studentInfo);
     }
     setIsSearching(prev => ({ ...prev, [index]: false }));
     setSearchQueries(prev => ({ ...prev, [index]: '' }));
+  };
+
+  const handleAddStudentClick = (index: number) => {
+    setCurrentPersonIndex(index);
+    // Create a person object with the search query as the name for prepopulation
+    const searchQuery = searchQueries[index] || '';
+    // Track if there was a search query - only auto-fill if there was one
+    setHadSearchQuery(!!searchQuery);
+    const personWithSearchName = {
+      ...peopleInvolved[index],
+      name: searchQuery
+    };
+    setCurrentPersonData(personWithSearchName);
+    setIsAddStudentDialogOpen(true);
+    setIsSearching(prev => ({ ...prev, [index]: false }));
+    setSearchQueries(prev => ({ ...prev, [index]: '' }));
+  };
+
+  const handleStudentAdded = async (newStudent: Student) => {
+    // Only auto-fill if there was a search query (Scenario 2)
+    // Don't auto-fill if there was no search query (Scenario 1)
+    if (currentPersonIndex !== null && hadSearchQuery) {
+      // Prepare all student information for internal student
+      const studentInfo: StudentInfo = {
+        id: newStudent.id || null,
+        student_id: newStudent.studentId || null,
+        name: newStudent.name,
+        is_external: false, // Newly added students are always internal
+        gender: null,
+        email: null,
+        status: null,
+        grade_id: null,
+        section_id: null,
+        client_id: employeeData?.clientId || null,
+        grades: newStudent.grade ? { id: null, name: newStudent.grade } : null,
+        sections: newStudent.section ? { id: null, name: newStudent.section } : null,
+      };
+      
+      // Update the person with the new student data including all information
+      onPersonChange(currentPersonIndex, 'name', `${newStudent.name} (${newStudent.studentId})`, studentInfo);
+    }
+    setIsAddStudentDialogOpen(false);
+    setCurrentPersonIndex(null);
+    setCurrentPersonData(null);
+    setHadSearchQuery(false);
+    
+    // Add student locally for immediate UX feedback
+    setFetchedStudents((prev) => [...prev, newStudent]);
+    
+    // Also call the parent callback if provided
+    if (onStudentAdded) {
+      onStudentAdded();
+    }
+  };
+
+  // Transform client-side student to match API format (from transformStudent in edge function)
+  const transformClientStudent = (student: Student): ApiStudent => {
+    return {
+      id: student.id,
+      student_id: student.studentId,
+      name: student.name,
+      gender: null,
+      email: null,
+      status: null,
+      grade_id: null,
+      section_id: null,
+      client_id: employeeData?.clientId || null,
+      grades: student.grade ? { id: null, name: student.grade } : null,
+      sections: student.section ? { id: null, name: student.section } : null,
+      is_external: false
+    };
   };
 
   const getFilteredOptions = (index: number, role: string) => {
@@ -200,39 +414,107 @@ const PeopleInvolvedSection: React.FC<PeopleInvolvedSectionProps> = ({
     if (role === 'Staff') {
       const availableStaff = staffMembers.filter(staff => {
         const fullName = `${staff.firstName} ${staff.lastName}`;
-        return !selectedStaffNames.includes(fullName);
+        const aadharName = staff.aadharVerifiedName || '';
+        return !!staff.email &&
+          !selectedStaffNames.includes(fullName) && (!aadharName || !selectedStaffNames.includes(aadharName));
       });
       
       return searchQuery
         ? availableStaff.filter(staff => {
             const fullName = `${staff.firstName} ${staff.lastName}`;
+            const aadharName = staff.aadharVerifiedName || '';
+            const email = staff.email || '';
             const searchTerm = searchQuery.toLowerCase();
-            return fullName.toLowerCase().includes(searchTerm) || 
-                   staff.email.toLowerCase().includes(searchTerm);
+            return fullName.toLowerCase().includes(searchTerm) ||
+                   aadharName.toLowerCase().includes(searchTerm) ||
+                   email.toLowerCase().includes(searchTerm);
           })
         : availableStaff;
     } else if (role === 'Student') {
-      const availableStudents = fetchedStudents.filter(student => {
-        return !selectedStudentNames.includes(student.name);
+      // Show all internal students up front - internal students always belong to this
+      // client regardless of linked status; linking only adds external ones on top
+      if (searchQuery.length === 0) {
+        const availableInternalStudents = fetchedStudents.filter(student => {
+          const studentName = student.name;
+          return !selectedStudentNames.includes(studentName);
+        });
+
+        // Transform to match API format (same as transformStudent in edge function)
+        return availableInternalStudents.map(transformClientStudent);
+      }
+
+      // If search query is less than 3 characters, show message
+      if (searchQuery.length > 0 && searchQuery.length < 3) {
+        return [{ id: 'min-chars', name: 'Please type at least 3 characters', isMinCharsMessage: true } as MinCharsOption];
+      }
+
+      // Use API search results if available (for Student role with >= 3 characters).
+      // When the client is linked, these already include both internal and external
+      // students merged together, tagged via is_external.
+      const apiSearchResults = searchResults[index] || [];
+      const isAPILoading = isSearchingAPI[index];
+
+      // Also include local (internal) students matching the search so results appear
+      // immediately, even before the debounced API call resolves
+      const searchTerm = searchQuery.toLowerCase();
+      const matchingLocalStudents = fetchedStudents.filter(student => {
+        const studentName = student.name.toLowerCase();
+        const studentId = student.studentId?.toLowerCase() || '';
+        return (studentName.includes(searchTerm) || studentId.includes(searchTerm)) &&
+               !selectedStudentNames.includes(student.name);
       });
-      
-      return searchQuery
-        ? availableStudents.filter(student => {
-            const searchTerm = searchQuery.toLowerCase();
-            return student.name.toLowerCase().includes(searchTerm) ||
-                   student.studentId.toLowerCase().includes(searchQuery) ||
-                   student.grade.toLowerCase().includes(searchTerm) ||
-                   student.section.toLowerCase().includes(searchTerm);
-          })
-        : availableStudents;
+      const localStudents: ApiStudent[] = matchingLocalStudents.map(transformClientStudent);
+
+      // Combine API results and local students, removing duplicates
+      const allStudents = [...apiSearchResults, ...localStudents];
+      const uniqueStudents = allStudents.filter((student, index, self) =>
+        index === self.findIndex(s => s.id === student.id || s.student_id === student.student_id)
+      );
+
+      // Filter out already selected students
+      const availableStudents = uniqueStudents.filter(student => {
+        const studentName = student.name;
+        return !selectedStudentNames.includes(studentName);
+      });
+
+      const result: StudentDropdownOption[] = [];
+
+      // Show loading state
+      if (isAPILoading) {
+        result.push({ id: 'loading', name: 'Searching...', isLoading: true } as LoadingOption);
+        return result;
+      }
+
+      // Add search results
+      if (availableStudents.length > 0) {
+        result.push(...availableStudents);
+      } else if (searchQuery.length >= 3) {
+        // No results found after search
+        result.push({ id: 'no-student-found', name: 'No Student Found', isNoStudentOption: true } as NoStudentOption);
+      }
+
+      // Add "Add Student" option at the bottom whenever there's a search query,
+      // regardless of linked status - staff can always add a new internal student
+      if (searchQuery.length >= 3) {
+        result.push({ id: 'add-student', name: 'Add Student', isAddOption: true } as AddStudentOption);
+      }
+
+      return result;
     }
     return [];
   };
 
   const getSelectedDisplay = (person: Person, role: string) => {
     if (role === 'Staff') {
-      const staff = staffMembers.find(s => `${s.firstName} ${s.lastName}` === person.name);
-      return staff ? `${staff.firstName} ${staff.lastName} (${staff.email})` : person.name;
+      const staff = staffMembers.find(s => 
+        s.id === person.id ||
+        `${s.firstName} ${s.lastName}` === person.name || 
+        s.aadharVerifiedName === person.name
+      );
+      if (staff) {
+        return `${staff.aadharVerifiedName || `${staff.firstName} ${staff.lastName}`} (${staff.email})`;
+      }
+      return person.aadhar_verified_name || person.name;
     } else if (role === 'Student') {
       // If the name already includes student ID in parentheses, return as is
       if (person.name.includes('(') && person.name.includes(')')) {
@@ -245,6 +527,45 @@ const PeopleInvolvedSection: React.FC<PeopleInvolvedSectionProps> = ({
     return person.name;
   };
 
+  useEffect(() => {
+    if (!staffMembers.length) return;
+
+    const validStaffIds = staffMembers.map(s => s.id);
+    
+    peopleInvolved.forEach((person, index) => {
+      if (
+        person.role === 'Staff' &&
+        person.id &&                     
+        !validStaffIds.includes(person.id)
+      ) {
+        console.warn('[PeopleInvolved] Staff deleted, removing:', person);
+        onRemovePerson(index);
+      }
+    });
+  }, [staffMembers, onRemovePerson, peopleInvolved]);
+
+  useEffect(() => {
+    if (!fetchedStudents.length) return;
+
+    const validStudentIds = fetchedStudents.map(s => s.id);
+
+    peopleInvolved.forEach((person, index) => {
+      if (
+        person.role === 'Student' &&
+        person.id &&
+        // fetchedStudents only ever holds this client's own (internal) roster, so an
+        // external student's id will never appear in it - skip those here rather than
+        // wrongly treating every external selection as a deleted student.
+        !person.is_external &&
+        !validStudentIds.includes(person.id)
+      ) {
+        console.warn('[PeopleInvolved] Student deleted, removing:', person);
+        onRemovePerson(index);
+      }
+    });
+  }, [fetchedStudents, onRemovePerson, peopleInvolved]);
+
+
   const renderNameField = (person: Person, index: number) => {
     const hasError = errors[`peopleInvolved.${index}.name`];
     
@@ -253,14 +574,46 @@ const PeopleInvolvedSection: React.FC<PeopleInvolvedSectionProps> = ({
       const filteredOptions = getFilteredOptions(index, person.role);
       const selectedDisplay = getSelectedDisplay(person, person.role);
       const isLoading = person.role === 'Staff' ? isLoadingStaff : isLoadingStudents;
+      
+      // Log render state for debugging
+      if (person.role === 'Student' && isCurrentlySearching) {
+        console.log('[PeopleInvolvedSection] Rendering Student name field:', {
+          index,
+          isCurrentlySearching,
+          filteredOptionsCount: filteredOptions.length,
+          hasRealStudents: filteredOptions.some(opt => !('isAddOption' in opt) && !('isNoStudentOption' in opt)),
+          isLoading,
+          fetchedStudentsCount: fetchedStudents.length
+        });
+      }
 
       return (
         <div className="relative">
           <div className="relative">
             <Input
               value={searchQueries[index] || (isCurrentlySearching ? '' : selectedDisplay)}
-              onChange={(e) => handleSearch(index, e.target.value, person.role)}
-              onFocus={() => setIsSearching(prev => ({ ...prev, [index]: true }))}
+              onChange={(e) => {
+                handleSearch(index, e.target.value, person.role);
+                // Ensure searching state is true when typing
+                if (!isSearching[index]) {
+                  setIsSearching(prev => ({ ...prev, [index]: true }));
+                }
+              }}
+              onFocus={() => {
+                console.log('[PeopleInvolvedSection] Input focused:', {
+                  index,
+                  personRole: person.role,
+                  personName: person.name,
+                  fetchedStudentsCount: fetchedStudents.length,
+                  isSearching: isSearching[index],
+                  searchQuery: searchQueries[index]
+                });
+                setIsSearching(prev => ({ ...prev, [index]: true }));
+                // Clear any existing search query to show all available options
+                if (!searchQueries[index] && !person.name) {
+                  setSearchQueries(prev => ({ ...prev, [index]: '' }));
+                }
+              }}
               onBlur={() => {
                 setTimeout(() => {
                   if (!searchQueries[index]) {
@@ -286,44 +639,232 @@ const PeopleInvolvedSection: React.FC<PeopleInvolvedSectionProps> = ({
           {isCurrentlySearching && filteredOptions.length > 0 && (
             <div className="absolute z-50 w-full mt-1 bg-white border rounded-md shadow-lg max-h-60 overflow-auto">
               <ul className="py-1 text-sm">
-                {filteredOptions.map((option) => (
-                  <li
-                    key={person.role === 'Staff' ? (option as Employee).id : (option as Student).id}
-                    className="px-3 py-2 hover:bg-gray-100 cursor-pointer"
-                    onClick={() => handleSelectPerson(index, option, person.role)}
-                    onMouseDown={(e) => e.preventDefault()}
-                  >
-                    <div>
-                      {person.role === 'Staff' ? (
-                        <>
-                          <span className="font-medium">
-                            {(option as Employee).firstName} {(option as Employee).lastName}
-                          </span>
-                          <span className="text-gray-500 ml-1">
-                            ({(option as Employee).email})
-                          </span>
-                        </>
-                      ) : (
-                        <>
-                          <span className="font-medium">
-                            {(option as Student).name}
-                          </span>
-                          <span className="text-gray-500 ml-1">
-                            ({(option as Student).studentId}) - {(option as Student).grade} {(option as Student).section}
-                          </span>
-                        </>
-                      )}
-                    </div>
-                  </li>
-                ))}
+                {filteredOptions.map((option) => {
+                  // Check if this is the "Please type at least 3 characters" message
+                  if (person.role === 'Student' && 'isMinCharsMessage' in option) {
+                    return (
+                      <li
+                        key="min-chars"
+                        className="px-3 py-2 text-gray-500 cursor-not-allowed"
+                      >
+                        <div className="flex items-center">
+                          <span className="text-sm">Please type at least 3 characters</span>
+                        </div>
+                      </li>
+                    );
+                  }
+
+                  // Check if this is the loading state
+                  if (person.role === 'Student' && 'isLoading' in option) {
+                    return (
+                      <li
+                        key="loading"
+                        className="px-3 py-2 text-gray-500 cursor-not-allowed"
+                      >
+                        <div className="flex items-center">
+                          <span className="text-sm">Searching...</span>
+                        </div>
+                      </li>
+                    );
+                  }
+                  
+                  // Check if this is the "No Student Found" option
+                  if (person.role === 'Student' && 'isNoStudentOption' in option) {
+                    return (
+                      <li
+                        key="no-student-found"
+                        className="px-3 py-2 text-gray-500 cursor-not-allowed border-b border-gray-200"
+                      >
+                        <div className="flex items-center">
+                          <span className="text-sm">No Student Found</span>
+                        </div>
+                      </li>
+                    );
+                  }
+                  
+                  // Check if this is the "Add Student" option - render it at the bottom
+                  if (person.role === 'Student' && 'isAddOption' in option) {
+                    return (
+                      <li
+                        key="add-student"
+                        className="px-3 py-2 hover:bg-blue-50 cursor-pointer border-t border-gray-200"
+                        onClick={() => handleAddStudentClick(index)}
+                        onMouseDown={(e) => e.preventDefault()}
+                      >
+                        <div className="flex items-center text-blue-600">
+                          <Plus className="h-4 w-4 mr-2" />
+                          <span className="font-medium">Add Student</span>
+                        </div>
+                      </li>
+                    );
+                  }
+                  
+                  return (
+                    <li
+                      key={person.role === 'Staff' ? (option as Employee).id : (option as Student).id}
+                      className="px-3 py-2 hover:bg-gray-100 cursor-pointer"
+                      onClick={() => handleSelectPerson(index, option, person.role)}
+                      onMouseDown={(e) => e.preventDefault()}
+                    >
+                      <div>
+                        {person.role === 'Staff' ? (
+                          <>
+                            <span className="font-medium">
+                              {(option as Employee).aadharVerifiedName || `${(option as Employee).firstName} ${(option as Employee).lastName}`}
+                            </span>
+                            <span className="text-gray-500 ml-1">
+                              ({(option as Employee).email})
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <div className="flex items-center gap-2">
+                              <span className="font-medium">
+                                {(option as ApiStudent).name}
+                              </span>
+                              <StudentOriginBadge
+                                isExternal={(option as ApiStudent).is_external}
+                                showWhenInternal={isIntegrationEnabled}
+                              />
+                            </div>
+                            <div className="text-gray-500 text-xs mt-0.5">
+                              ({(option as ApiStudent).student_id || (option as ApiStudent).studentId})
+                              {((option as ApiStudent).grades?.name || (option as ApiStudent).grade || (option as ApiStudent).sections?.name || (option as ApiStudent).section) && (
+                                <span className="ml-1">
+                                  - {((option as ApiStudent).grades?.name || (option as ApiStudent).grade || '').trim()} {((option as ApiStudent).sections?.name || (option as ApiStudent).section || '').trim()}
+                                </span>
+                              )}
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
             </div>
           )}
 
-          {isCurrentlySearching && searchQueries[index] && filteredOptions.length === 0 && (
+          {isCurrentlySearching && searchQueries[index] && filteredOptions.length === 0 && !isLoading && (
             <div className="absolute z-50 w-full mt-1 bg-white border rounded-md shadow-lg">
               <p className="p-3 text-sm text-gray-500">No {person.role.toLowerCase()}s found</p>
             </div>
+          )}
+          
+          {/* Show dropdown when focused and there are options, even without search query */}
+          {isCurrentlySearching && !searchQueries[index] && !isLoading && (
+            <>
+              {/* Show actual students/staff when available */}
+              {filteredOptions.some(opt =>
+                !('isAddOption' in opt) && !('isNoStudentOption' in opt)
+              ) && (
+                <div className="absolute z-50 w-full mt-1 bg-white border rounded-md shadow-lg max-h-60 overflow-auto">
+                  <ul className="py-1 text-sm">
+                    {filteredOptions
+                      .filter(opt => !('isAddOption' in opt) && !('isNoStudentOption' in opt))
+                      .map((option) => (
+                        <li
+                          key={person.role === 'Staff' ? (option as Employee).id : (option as Student).id}
+                          className="px-3 py-2 hover:bg-gray-100 cursor-pointer"
+                          onClick={() => handleSelectPerson(index, option, person.role)}
+                          onMouseDown={(e) => e.preventDefault()}
+                        >
+                          <div>
+                            {person.role === 'Staff' ? (
+                              <>
+                                <span className="font-medium">
+                                  {(option as Employee).firstName} {(option as Employee).lastName}
+                                </span>
+                                <span className="text-gray-500 ml-1">
+                                  ({(option as Employee).email})
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <div className="flex items-center gap-2">
+                                  <span className="font-medium">
+                                    {(option as ApiStudent).name || (option as ApiStudent).name}
+                                  </span>
+                                  <StudentOriginBadge
+                                    isExternal={(option as ApiStudent).is_external}
+                                    showWhenInternal={isIntegrationEnabled}
+                                  />
+                                </div>
+                                <div className="text-gray-500 text-xs mt-0.5">
+                                  ({(option as ApiStudent).student_id || (option as ApiStudent).studentId})
+                                  {((option as ApiStudent).grades?.name || (option as ApiStudent).grade || (option as ApiStudent).sections?.name || (option as ApiStudent).section) && (
+                                    <span className="ml-1">
+                                      - {((option as ApiStudent).grades?.name || (option as ApiStudent).grade || '').trim()} {((option as ApiStudent).sections?.name || (option as ApiStudent).section || '').trim()}
+                                    </span>
+                                  )}
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        </li>
+                      ))}
+                    {/* Show "Add Student" link at the bottom for Student role */}
+                    {person.role === 'Student' && (
+                      <li
+                        key="add-student"
+                        className="px-3 py-2 hover:bg-blue-50 cursor-pointer border-t border-gray-200"
+                        onClick={() => handleAddStudentClick(index)}
+                        onMouseDown={(e) => e.preventDefault()}
+                      >
+                        <div className="flex items-center text-blue-600">
+                          <Plus className="h-4 w-4 mr-2" />
+                          <span className="font-medium">Add Student</span>
+                        </div>
+                      </li>
+                    )}
+                  </ul>
+                </div>
+              )}
+              
+              {/* Show "Add Student" and "No Student Found" only when no real students are available */}
+              {!filteredOptions.some(opt =>
+                !('isAddOption' in opt) && !('isNoStudentOption' in opt)
+              ) && filteredOptions.length > 0 && (
+                <div className="absolute z-50 w-full mt-1 bg-white border rounded-md shadow-lg max-h-60 overflow-auto">
+                  <ul className="py-1 text-sm">
+                    {filteredOptions.map((option) => {
+                      // Check if this is the "Add Student" option
+                      if (person.role === 'Student' && 'isAddOption' in option) {
+                        return (
+                          <li
+                            key="add-student"
+                            className="px-3 py-2 hover:bg-blue-50 cursor-pointer"
+                            onClick={() => handleAddStudentClick(index)}
+                            onMouseDown={(e) => e.preventDefault()}
+                          >
+                            <div className="flex items-center text-blue-600">
+                              <Plus className="h-4 w-4 mr-2" />
+                              <span className="font-medium">Add Student</span>
+                            </div>
+                          </li>
+                        );
+                      }
+                      
+                      // Check if this is the "No Student Found" option
+                      if (person.role === 'Student' && 'isNoStudentOption' in option) {
+                        return (
+                          <li
+                            key="no-student-found"
+                            className="px-3 py-2 text-gray-500 cursor-not-allowed border-b border-gray-200"
+                          >
+                            <div className="flex items-center">
+                              <span className="text-sm">No Student Found</span>
+                            </div>
+                          </li>
+                        );
+                      }
+                      
+                      return null;
+                    })}
+                  </ul>
+                </div>
+              )}
+            </>
           )}
         </div>
       );
@@ -333,7 +874,12 @@ const PeopleInvolvedSection: React.FC<PeopleInvolvedSectionProps> = ({
           <input
             type="text"
             value={person.name}
-            onChange={(e) => onPersonChange(index, 'name', e.target.value)}
+            onChange={(e) => {
+              const value = person.role === 'Other'
+                ? e.target.value.replace(/[^a-zA-Z\s]/g, '')
+                : e.target.value;
+              onPersonChange(index, 'name', value);
+            }}
             className={`w-full p-2 border rounded-md text-sm ${hasError ? 'border-red-500' : ''}`}
             placeholder="Full name"
           />
@@ -349,8 +895,8 @@ const PeopleInvolvedSection: React.FC<PeopleInvolvedSectionProps> = ({
   const getRoleOptions = () => {
     const options = [];
     
-    // Only show Student option if client type is "school"
-    if (isSchoolClient) {
+    // Only show Student option if client type is "school" or "institute"
+    if (showStudentRole) {
       options.push({ value: 'Student', label: 'Student' });
     }
     
@@ -362,7 +908,6 @@ const PeopleInvolvedSection: React.FC<PeopleInvolvedSectionProps> = ({
     
     return options;
   };
-
   return (
     <div className="space-y-4">
       <div className="flex justify-between items-center">
@@ -425,6 +970,7 @@ const PeopleInvolvedSection: React.FC<PeopleInvolvedSectionProps> = ({
                     value={person.notes || ''}
                     onChange={(e) => onPersonChange(index, 'notes', e.target.value)}
                     className="w-full p-2 border rounded-md text-sm"
+                    maxLength={NOTES_MAX_LENGTH}
                     placeholder="Additional notes"
                   />
                 </div>
@@ -446,6 +992,21 @@ const PeopleInvolvedSection: React.FC<PeopleInvolvedSectionProps> = ({
           })}
         </div>
       )}
+      
+      <AddStudentDialog
+        open={isAddStudentDialogOpen}
+        onOpenChange={(open) => {
+          setIsAddStudentDialogOpen(open);
+          if (!open) {
+            // Reset state when dialog is closed
+            setCurrentPersonIndex(null);
+            setCurrentPersonData(null);
+            setHadSearchQuery(false);
+          }
+        }}
+        peopleInvolved={currentPersonData}
+        onStudentAdded={handleStudentAdded}
+      />
     </div>
   );
 };

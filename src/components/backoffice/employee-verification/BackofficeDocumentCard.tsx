@@ -10,28 +10,35 @@ import DocumentReUploadDialog from './DocumentReUploadDialog';
 import DocumentVerificationDialog from './DocumentVerificationDialog';
 import DocumentCommentsDialog from '../../employee-verification/DocumentCommentsDialog';
 import { backofficeDocumentService } from '@/services/employee/backofficeDocumentService';
+import BackofficeVerificationDialog from './BackofficeVerificationDialog';
 
 interface BackofficeDocumentCardProps {
   document: VerificationDocument;
   documentTypeName: string;
   employee: Employee;
   onRefresh: () => void;
+  onOpenFiles?: (document: VerificationDocument) => void;
+  isReadOnly?: boolean;
 }
 
 const BackofficeDocumentCard: React.FC<BackofficeDocumentCardProps> = ({
   document,
   documentTypeName,
   employee,
-  onRefresh
+  onRefresh,
+  onOpenFiles,
+  isReadOnly = false
 }) => {
   const [imagePreviewOpen, setImagePreviewOpen] = useState(false);
   const [reUploadDialogOpen, setReUploadDialogOpen] = useState(false);
   const [verificationDialogOpen, setVerificationDialogOpen] = useState(false);
   const [commentsDialogOpen, setCommentsDialogOpen] = useState(false);
+  const [backofficeVerificationDialogOpen, setBackofficeVerificationDialogOpen] = useState(false);
+  const [isBackofficeVerifying, setIsBackofficeVerifying] = useState(false);
   const { toast } = useToast();
 
   // Get the client ID - try both field names for compatibility
-  const clientId = employee.clientId || (employee as any).client_id;
+  const clientId = employee.clientId || (employee as Employee & { client_id?: string }).client_id;
   
   console.log('BackofficeDocumentCard - Document:', {
     id: document.id,
@@ -73,14 +80,58 @@ const BackofficeDocumentCard: React.FC<BackofficeDocumentCardProps> = ({
     ).join(' ');
   };
 
-  const handleDownload = () => {
-    if (document.documentImage) {
+  const getExtensionFromUrl = (url: string): string | null => {
+    try {
+      const parsed = new URL(url);
+      const fileName = parsed.pathname.split('/').pop() || '';
+      const cleanFileName = fileName.split('?')[0].split('#')[0];
+      const extension = cleanFileName.includes('.') ? cleanFileName.split('.').pop() : null;
+      return extension ? extension.toLowerCase() : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const getExtensionFromMime = (mimeType?: string): string => {
+    const mime = (mimeType || '').toLowerCase();
+    if (mime.includes('pdf')) return 'pdf';
+    if (mime.includes('png')) return 'png';
+    if (mime.includes('jpeg') || mime.includes('jpg')) return 'jpg';
+    if (mime.includes('webp')) return 'webp';
+    return 'jpg';
+  };
+
+  const handleDownload = async () => {
+    if (!document.documentImage) return;
+
+    try {
+      const response = await fetch(document.documentImage);
+      if (!response.ok) throw new Error('Failed to fetch document file');
+
+      const blob = await response.blob();
+      const urlExtension = getExtensionFromUrl(document.documentImage);
+      const mimeExtension = getExtensionFromMime(blob.type);
+      const extension = urlExtension || mimeExtension;
+
+      const safeEmployeeName = (employee.name || 'employee').replace(/[^a-zA-Z0-9_-]/g, '_');
+      const safeDocType = (documentTypeName || 'document').replace(/[^a-zA-Z0-9_-]/g, '_');
+      const fileName = `${safeEmployeeName}_${safeDocType}_${document.id}.${extension}`;
+
+      const blobUrl = window.URL.createObjectURL(blob);
       const link = window.document.createElement('a');
-      link.href = document.documentImage;
-      link.download = `${employee.name}_${documentTypeName}_${document.id}.jpg`;
+      link.href = blobUrl;
+      link.download = fileName;
       window.document.body.appendChild(link);
       link.click();
       window.document.body.removeChild(link);
+      window.URL.revokeObjectURL(blobUrl);
+    } catch (error) {
+      console.error('Download failed:', error);
+      toast({
+        title: 'Download Failed',
+        description: 'Unable to download this document. Please try again.',
+        variant: 'destructive',
+      });
     }
   };
 
@@ -102,11 +153,17 @@ const BackofficeDocumentCard: React.FC<BackofficeDocumentCardProps> = ({
   };
 
   const handleVerify = () => {
+    if (isReadOnly) return;
     console.log('BackofficeDocumentCard - Verify button clicked for document:', document.id);
+    if (isBackofficeEligibleType) {
+      setBackofficeVerificationDialogOpen(true);
+      return;
+    }
     setVerificationDialogOpen(true);
   };
 
   const handleReUpload = () => {
+    if (isReadOnly) return;
     console.log('BackofficeDocumentCard - Re-upload button clicked for document:', document.id);
     setReUploadDialogOpen(true);
   };
@@ -118,12 +175,12 @@ const BackofficeDocumentCard: React.FC<BackofficeDocumentCardProps> = ({
 
   // Helper function to check if document has comments
   const hasVerificationHistory = (): boolean => {
-    const verificationHistory = (document.params as any)?.verification_history;
+    const verificationHistory = document.params?.verification_history;
     return Array.isArray(verificationHistory) && verificationHistory.length > 0;
   };
 
   // Handle updating verification history with proper backend call
-  const handleUpdateHistory = async (updatedHistory: any[]) => {
+  const handleUpdateHistory = async (updatedHistory: NonNullable<VerificationDocument['params']>['verification_history']) => {
     try {
       console.log('BackofficeDocumentCard - Updating verification history:', updatedHistory);
       
@@ -154,6 +211,24 @@ const BackofficeDocumentCard: React.FC<BackofficeDocumentCardProps> = ({
 
   // Check if this is a "Manual" document type with verification history
   const showCommentsIcon = document.documentTypeName.toLowerCase() === 'manual' && hasVerificationHistory();
+  const normalizedDocumentTypeName = (document.documentTypeName || documentTypeName || '').toLowerCase();
+  const isManualDocument = normalizedDocumentTypeName === 'manual';
+  const backofficeEligibleTypes = new Set([
+    'passport',
+    'pan',
+    'aadhar',
+    'driving_license',
+    'voter_id'
+  ]);
+  const isBackofficeEligibleType = backofficeEligibleTypes.has(normalizedDocumentTypeName);
+  
+  // For backoffice-eligible docs, API failure should be treated as in-progress even when verification_status is pending
+  const effectiveVerificationStatus: VerificationDocument['verificationStatus'] =
+    isBackofficeEligibleType &&
+    document.apiVerificationStatus === 'failed' &&
+    document.verificationStatus === 'pending'
+      ? 'in-progress'
+      : document.verificationStatus;
 
   const handleCommentsClick = () => {
     console.log('BackofficeDocumentCard - Comments button clicked for document:', document.id);
@@ -165,17 +240,13 @@ const BackofficeDocumentCard: React.FC<BackofficeDocumentCardProps> = ({
     });
   };
 
-  // Check if this is a "Manual" document with "in-progress" status
-  const isManualInProgress = document.documentTypeName.toLowerCase() === 'manual' && document.verificationStatus === 'in-progress';
+  // Verify action:
+  // - Manual: only when in-progress (existing behavior)
+  // - Backoffice-eligible docs: allow verify when not already finalized
+  const canVerifyDocument =
+    (isManualDocument && effectiveVerificationStatus === 'in-progress') ||
+    (isBackofficeEligibleType && !['verified', 'completed'].includes(effectiveVerificationStatus));
   
-  console.log('BackofficeDocumentCard - Button conditions:', {
-    isManualInProgress,
-    documentTypeName: documentTypeName.toLowerCase(),
-    verificationStatus: document.verificationStatus,
-    hasDocumentImage: !!document.documentImage,
-    hasClientId: !!clientId,
-    document:document
-  });
 
   return (
     <>
@@ -189,13 +260,13 @@ const BackofficeDocumentCard: React.FC<BackofficeDocumentCardProps> = ({
                   <h3 className="font-semibold text-lg">
                     {formatDocumentTypeName(documentTypeName)}
                   </h3>
-                  {getStatusBadge(document.verificationStatus)}
+                  {getStatusBadge(effectiveVerificationStatus)}
                 </div>
                 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm text-gray-600">
                   <div className="flex items-center gap-2">
                     <Hash className="h-4 w-4" />
-                    <span>Document ID: {document.id.slice(0, 8)}...</span>
+                    <span>Document ID: {document.id.slice(0, 8)}</span>
                   </div>
                   
                   {document.documentNumber && (
@@ -245,11 +316,11 @@ const BackofficeDocumentCard: React.FC<BackofficeDocumentCardProps> = ({
                 )}
 
                 {/* Show verification history if available but no comments icon */}
-                {document.params && (document.params as any).verification_history && !showCommentsIcon && (
+                {document.params && document.params.verification_history && !showCommentsIcon && (
                   <div className="mt-3 p-3 bg-yellow-50 rounded-lg">
                     <p className="text-sm font-medium mb-2">Verification History:</p>
                     <div className="space-y-2 text-sm">
-                      {((document.params as any).verification_history || []).map((entry: any, index: number) => (
+                      {(document.params.verification_history || []).map((entry, index: number) => (
                         <div key={index} className="border-l-2 border-yellow-300 pl-3">
                           <div className="flex items-center justify-between">
                             <span className="font-medium capitalize">{entry.action}</span>
@@ -268,6 +339,19 @@ const BackofficeDocumentCard: React.FC<BackofficeDocumentCardProps> = ({
             </div>
             
             <div className="flex items-center gap-2 ml-4">
+              {/* Files button - visible when document has documents_files */}
+              {Array.isArray(document.documents_files) && document.documents_files.length > 0 && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => onOpenFiles?.(document)}
+                  className="flex items-center gap-2"
+                  title="View files"
+                >
+                  <FileText className="h-4 w-4" />
+                  Files
+                </Button>
+              )}
               {/* Comments button - for "Other" documents with verification history */}
               {showCommentsIcon && (
                 <Button
@@ -282,8 +366,8 @@ const BackofficeDocumentCard: React.FC<BackofficeDocumentCardProps> = ({
                 </Button>
               )}
               
-              {/* Verify button - only for "Manual" documents with "in-progress" status */}
-              {isManualInProgress && clientId && (
+              {/* Verify button - for Manual/Passport documents with in-progress status */}
+              {!isReadOnly && canVerifyDocument && clientId && (
                 <Button
                   variant="outline"
                   size="sm"
@@ -296,7 +380,7 @@ const BackofficeDocumentCard: React.FC<BackofficeDocumentCardProps> = ({
               )}
               
               {/* Re-upload button - only for "Manual" document types with documentImage and clientId */}
-              {document.documentTypeName.toLowerCase() === 'manual' && document.documentImage && clientId && (
+              {!isReadOnly && isManualDocument && document.documentImage && clientId && (
                 <Button
                   variant="outline"
                   size="sm"
@@ -369,7 +453,7 @@ const BackofficeDocumentCard: React.FC<BackofficeDocumentCardProps> = ({
 
       {/* Re-upload Dialog */}
       <DocumentReUploadDialog
-        open={reUploadDialogOpen}
+        open={reUploadDialogOpen && !isReadOnly}
         onOpenChange={setReUploadDialogOpen}
         document={document}
         employee={employee}
@@ -378,7 +462,7 @@ const BackofficeDocumentCard: React.FC<BackofficeDocumentCardProps> = ({
 
       {/* Verification Dialog */}
       <DocumentVerificationDialog
-        open={verificationDialogOpen}
+        open={verificationDialogOpen && !isReadOnly}
         onOpenChange={setVerificationDialogOpen}
         document={document}
         employee={employee}
@@ -389,9 +473,58 @@ const BackofficeDocumentCard: React.FC<BackofficeDocumentCardProps> = ({
       <DocumentCommentsDialog
         open={commentsDialogOpen}
         onOpenChange={setCommentsDialogOpen}
-        verificationHistory={(document.params as any)?.verification_history || []}
+        comments={document.comments}
         documentId={document.id}
-        onUpdateHistory={handleUpdateHistory}
+        employee={employee}
+        mode="backoffice"
+        onCommentsUpdated={onRefresh}
+        isReadOnly={isReadOnly}
+      />
+
+      {/* Backoffice verify dialog for audit-rule documents */}
+      <BackofficeVerificationDialog
+        open={backofficeVerificationDialogOpen && !isReadOnly}
+        onOpenChange={setBackofficeVerificationDialogOpen}
+        title={`${formatDocumentTypeName(documentTypeName)} Verification`}
+        description="Review the details and proceed with your backoffice verification action."
+        verifyLabel="Verify"
+        isVerifying={isBackofficeVerifying}
+        onVerify={async () => {
+          if (!clientId) {
+            toast({
+              title: 'Verification Failed',
+              description: 'Client ID is missing.',
+              variant: 'destructive',
+            });
+            return;
+          }
+
+          try {
+            setIsBackofficeVerifying(true);
+
+            await backofficeDocumentService.verifyByBackoffice({
+              documentId: document.id,
+              clientId,
+              employeeId: employee.id
+            });
+
+            toast({
+              title: 'Document Verified',
+              description: `${formatDocumentTypeName(documentTypeName)} verified successfully.`,
+            });
+
+            setBackofficeVerificationDialogOpen(false);
+            onRefresh();
+          } catch (error) {
+            toast({
+              title: 'Verification Failed',
+              description: error instanceof Error ? error.message : 'Failed to verify from backoffice.',
+              variant: 'destructive',
+            });
+          } finally {
+            setIsBackofficeVerifying(false);
+          }
+        }}
       />
     </>
   );

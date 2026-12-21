@@ -6,16 +6,20 @@ import { IncidentRelatedConfig } from './configuration/IncidentRelatedConfig';
 import { toast } from 'sonner';
 import { useIncidentCategories } from '@/hooks/useIncidentCategories';
 import { useAuth } from '@/contexts/auth/useAuth';
-import { reportTypeService } from '@/services/incident/reportTypeService';
-import { priorityService } from '@/services/incident/priorityService';
+import { reportTypeService, ReportTypeItem } from '@/services/incident/reportTypeService';
+import { priorityService, PriorityItem } from '@/services/incident/priorityService';
+import Loader from '@/components/common/Loader';
+import { useIsReadOnlySwitchedContext } from '@/hooks/useIsReadOnlySwitchedContext';
 
 const IncidentConfiguration = () => {
   const [searchParams] = useSearchParams();
   const [activeTab, setActiveTab] = useState('categories');
-  const [reportTypes, setReportTypes] = useState<any[]>([]);
-  const [priorities, setPriorities] = useState<any[]>([]);
+  const [reportTypes, setReportTypes] = useState<ReportTypeItem[]>([]);
+  const [priorities, setPriorities] = useState<PriorityItem[]>([]);
   const [loading, setLoading] = useState(true);
   const { employeeData } = useAuth();
+  const clientTypeId = employeeData?.clientType?.id;
+  const isReadOnlySwitchedContext = useIsReadOnlySwitchedContext();
 
   // Use the custom hook for categories and subcategories
   const {
@@ -42,7 +46,7 @@ const IncidentConfiguration = () => {
   useEffect(() => {
     async function fetchReportTypes() {
       try {
-        const types = await reportTypeService.getReportTypes(true);
+        const types = await reportTypeService.getReportTypes(true, clientTypeId, employeeData?.clientId);
         setReportTypes(types);
       } catch (error) {
         console.error('Exception fetching report types:', error);
@@ -52,13 +56,13 @@ const IncidentConfiguration = () => {
     }
 
     fetchReportTypes();
-  }, []);
+  }, [clientTypeId, employeeData?.clientId]);
 
   // Fetch priorities using the new service
   useEffect(() => {
     async function fetchPriorities() {
       try {
-        const items = await priorityService.getPriorities();
+        const items = await priorityService.getPriorities(false, clientTypeId, employeeData?.clientId);
         setPriorities(items);
       } catch (error) {
         console.error('Exception fetching priorities:', error);
@@ -66,12 +70,12 @@ const IncidentConfiguration = () => {
     }
 
     fetchPriorities();
-  }, []);
+  }, [clientTypeId, employeeData?.clientId]);
 
   // Handle report types operations using the new service with RLS
   const handleAddReportType = async (name: string, description: string) => {
     try {
-      const newType = await reportTypeService.addReportType(name, description);
+      const newType = await reportTypeService.addReportType(name, description, employeeData?.clientId, clientTypeId);
       setReportTypes([...reportTypes, newType]);
       toast.success('Report type added successfully');
     } catch (error) {
@@ -100,6 +104,8 @@ const IncidentConfiguration = () => {
       toast.success('Report type deleted successfully');
     } catch (error) {
       console.error('Exception deleting report type:', error);
+      const errorMessage = error instanceof Error ? error.message : 'Failed to delete report type';
+      toast.error(errorMessage);
     }
   };
 
@@ -120,7 +126,7 @@ const IncidentConfiguration = () => {
   // Handle priorities operations using the new service
   const handleAddPriority = async (name: string, description: string, color: string, weight: number) => {
     try {
-      const newPriority = await priorityService.addPriority(name, description, color, weight);
+      const newPriority = await priorityService.addPriority(name, description, color, weight, employeeData?.clientId, clientTypeId);
       setPriorities([...priorities, newPriority]);
       toast.success('Priority added successfully');
     } catch (error) {
@@ -149,6 +155,8 @@ const IncidentConfiguration = () => {
       toast.success('Priority deleted successfully');
     } catch (error) {
       console.error('Exception deleting priority:', error);
+      const errorMessage = error instanceof Error ? error.message : 'Failed to delete priority';
+      toast.error(errorMessage);
     }
   };
 
@@ -189,10 +197,7 @@ const IncidentConfiguration = () => {
     return (
       <Layout>
         <div className="flex items-center justify-center h-screen">
-          <div className="text-center">
-            <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary mx-auto mb-4"></div>
-            <p className="text-gray-500">Loading configuration...</p>
-          </div>
+          <Loader text="Loading configuration..." />
         </div>
       </Layout>
     );
@@ -231,6 +236,7 @@ const IncidentConfiguration = () => {
           updatePriority={handleUpdatePriority}
           deletePriority={handleDeletePriority}
           togglePriorityStatus={handleTogglePriorityStatus}
+          canCreate={!isReadOnlySwitchedContext}
         />
       </div>
     </Layout>

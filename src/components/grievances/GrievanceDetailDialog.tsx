@@ -7,10 +7,10 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
+import { Badge, BadgeProps } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Label } from '@/components/ui/label';
-import { Textarea } from '@/components/ui/textarea';
+import { TextareaWithVoice } from '@/components/ui/textarea-with-voice';
 import { useGrievance } from '@/contexts/grievances/GrievanceContext';
 import { toast } from '@/hooks/use-toast';
 import { SubmissionStatus } from '@/contexts/grievances/types';
@@ -34,7 +34,7 @@ const GrievanceDetailDialog: React.FC<GrievanceDetailDialogProps> = ({ submissio
   // Check if user has admin access to acknowledge/update grievances
   const canAcknowledgeGrievance = hasGrievanceAdmin || isSuperAdmin;
 
-  const getStatusBadgeVariant = (status: string) => {
+  const getStatusBadgeVariant = (status: string): BadgeProps['variant'] => {
     switch (status) {
       case 'new':
         return 'default';
@@ -87,7 +87,7 @@ const GrievanceDetailDialog: React.FC<GrievanceDetailDialogProps> = ({ submissio
         <DialogHeader>
           <DialogTitle className="flex justify-between items-center">
             <span>Grievance Details</span>
-            <Badge variant={getStatusBadgeVariant(submission.status) as any}>
+            <Badge variant={getStatusBadgeVariant(submission.status)}>
               {capitalizeStatus(submission.status)}
             </Badge>
           </DialogTitle>
@@ -171,7 +171,7 @@ const GrievanceDetailDialog: React.FC<GrievanceDetailDialogProps> = ({ submissio
               <div className="border-t pt-4">
                 <h3 className="font-medium mb-2">Add Internal Note</h3>
                 <div className="space-y-2">
-                  <Textarea
+                  <TextareaWithVoice
                     placeholder="Add notes for internal use only"
                     value={internalNote}
                     onChange={(e) => setInternalNote(e.target.value)}

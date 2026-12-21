@@ -1,6 +1,7 @@
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.4';
+import { getSupabaseUrl, getSupabaseAnonKey } from '../_shared/env.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -21,6 +22,7 @@ interface FormField {
 
 interface CustomFormPayload {
   client_id: string;
+  client_type_id?: string | null;
   title?: string;
   description?: string;
   fields?: FormField[];
@@ -50,8 +52,8 @@ serve(async (req) => {
 
   try {
     const supabaseClient = createClient(
-      Deno.env.get('SUPABASE_URL') ?? '',
-      Deno.env.get('SUPABASE_ANON_KEY') ?? '',
+      getSupabaseUrl(),
+      getSupabaseAnonKey(),
       {
         global: {
           headers: { Authorization: req.headers.get('Authorization')! },
@@ -173,6 +175,7 @@ async function createForm(supabaseClient: any, payload: CustomFormPayload) {
     .from('custom_forms')
     .insert([{
       client_id: payload.client_id,
+      client_type_id: payload.client_type_id || null,
       title: payload.title,
       description: payload.description,
       fields: payload.fields || [],

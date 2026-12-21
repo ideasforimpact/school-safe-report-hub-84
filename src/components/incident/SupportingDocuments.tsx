@@ -1,5 +1,5 @@
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { FileText, Download, Eye, ImageIcon, Video, File, Trash2, Upload } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -21,14 +21,21 @@ import { incidentDocumentService } from '@/services/incident/incidentDocumentSer
 interface SupportingDocumentsProps {
   incidentId: string;
   documents?: IncidentDocument[];
+  // Raw `incidents.documents`/`incidents.comments` columns, when the caller
+  // already has the incident row loaded (e.g. via fetch-incidents) — lets the
+  // aggregator skip its own direct table reads for those two pieces.
+  rawDocuments?: Array<Record<string, unknown>> | null;
+  rawComments?: unknown;
   canDelete?: boolean;
   canUpload?: boolean;
   onDocumentDeleted?: () => void;
 }
 
-const SupportingDocuments: React.FC<SupportingDocumentsProps> = ({ 
-  incidentId, 
+const SupportingDocuments: React.FC<SupportingDocumentsProps> = ({
+  incidentId,
   documents: propDocuments,
+  rawDocuments,
+  rawComments,
   canDelete = false,
   canUpload = false,
   onDocumentDeleted
@@ -40,26 +47,45 @@ const SupportingDocuments: React.FC<SupportingDocumentsProps> = ({
   const [allDocuments, setAllDocuments] = useState<IncidentDocument[]>([]);
   const [isLoadingDocs, setIsLoadingDocs] = useState(false);
   const { documents: hookDocuments, loadDocuments, deleteDocument } = useIncidentDocuments();
+  const inflightRef = useRef<Promise<void> | null>(null);
+  // Read via a ref (not a useCallback dep) so a new array/object identity from
+  // the parent on re-render doesn't change loadAllDocuments's identity and
+  // re-trigger the effect below — only incidentId should do that.
+  const rawDataRef = useRef({ documents: rawDocuments, comments: rawComments });
+  rawDataRef.current = { documents: rawDocuments, comments: rawComments };
 
-  const loadAllDocuments = async () => {
+  const loadAllDocuments = useCallback(async () => {
     if (!incidentId) return;
-    
+    if (inflightRef.current) return inflightRef.current;
+
     setIsLoadingDocs(true);
-    try {
-      const { documents: aggregatedDocs } = await incidentDocumentAggregator.getAllDocuments(incidentId);
-      setAllDocuments(aggregatedDocs);
-    } catch (error) {
-      console.error('Error loading documents:', error);
-    } finally {
-      setIsLoadingDocs(false);
-    }
-  };
+    const request = (async () => {
+      try {
+        const { documents: rawDocs, comments: rawCmts } = rawDataRef.current;
+        const { documents: aggregatedDocs } = await incidentDocumentAggregator.getAllDocuments(
+          incidentId,
+          rawDocs !== undefined || rawCmts !== undefined
+            ? { documents: rawDocs, comments: rawCmts }
+            : undefined
+        );
+        setAllDocuments(aggregatedDocs);
+      } catch (error) {
+        console.error('Error loading documents:', error);
+      } finally {
+        setIsLoadingDocs(false);
+        inflightRef.current = null;
+      }
+    })();
+
+    inflightRef.current = request;
+    return request;
+  }, [incidentId]);
 
   useEffect(() => {
     if (incidentId && !propDocuments) {
       loadAllDocuments();
     }
-  }, [incidentId, propDocuments]);
+  }, [incidentId, propDocuments, loadAllDocuments]);
 
   // Use prop documents if provided, otherwise use aggregated documents
   const documents = propDocuments || allDocuments;
@@ -92,19 +118,24 @@ const SupportingDocuments: React.FC<SupportingDocumentsProps> = ({
     viewDocument(url, doc.name || 'document');
   };
 
-  const handleDownload = (doc: IncidentDocument) => {
+  const handleDownload = async (doc: IncidentDocument) => {
     try {
-      // Generate URL from path if URL is not available
       const url = doc.url || incidentDocumentService.getPublicUrl(doc.path);
-      
+
+      const response = await fetch(url);
+      const blob = await response.blob();
+
+      const blobUrl = window.URL.createObjectURL(blob);
+
       const link = window.document.createElement('a');
-      link.href = url;
+      link.href = blobUrl;
       link.download = doc.name || 'document';
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
+      
       window.document.body.appendChild(link);
       link.click();
       window.document.body.removeChild(link);
+
+      window.URL.revokeObjectURL(blobUrl);
     } catch (error) {
       console.error('Error downloading document:', error);
     }
@@ -116,6 +147,12 @@ const SupportingDocuments: React.FC<SupportingDocumentsProps> = ({
     // Don't allow deletion of comment documents from here
     if (doc.source === 'comment') {
       alert('Comment documents can only be deleted from the Comments tab.');
+      return;
+    }
+
+    // Closure attachments are managed by incident closure flow.
+    if (doc.source === 'closure') {
+      alert('Closure documents are managed from the incident closure flow.');
       return;
     }
     
@@ -196,6 +233,23 @@ const SupportingDocuments: React.FC<SupportingDocumentsProps> = ({
                           <p className="font-medium text-sm truncate">
                             {document.name || `Document ${index + 1}`}
                           </p>
+                          {document.source === 'incident' && (
+                            <Badge
+                              variant="outline"
+                              className="text-xs bg-gray-200 text-gray-600 border-gray-300"
+                            >
+                              Reference
+                            </Badge>
+                          )}
+
+                          {document.source === 'closure' && (
+                            <Badge
+                              variant="outline"
+                              className="text-xs bg-green-500 text-white"
+                            >
+                              Closure
+                            </Badge>
+                          )}
                           {document.source === 'comment' && (
                             <Badge variant="secondary" className="text-xs">
                               Comment
@@ -239,7 +293,7 @@ const SupportingDocuments: React.FC<SupportingDocumentsProps> = ({
                             <Download className="h-3 w-3" />
                             Download
                           </Button>
-                          {canDelete && document.source !== 'comment' && (
+                          {canDelete && document.source !== 'comment' && document.source !== 'closure' && (
                             <Button
                               variant="outline"
                               size="sm"

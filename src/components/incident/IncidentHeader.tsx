@@ -3,34 +3,34 @@ import React, { useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { Edit, Calendar, User, Building2, MapPin, AlertTriangle, X, RotateCcw } from 'lucide-react';
+import { Edit, Calendar, User, Building2, MapPin, AlertTriangle, X, RotateCcw, Sparkles } from 'lucide-react';
 import { Incident, IncidentStatus } from '@/types/incident';
 import { useNavigate } from 'react-router-dom';
 import { useIncidentReopen } from '@/hooks/useIncidentReopen';
 import { useAuth } from '@/contexts/auth/AuthContext';
 import { useIncidentPermissions } from '@/utils/incidentPermissions';
 import ReopenIncidentDialog from '@/features/incident/ReopenIncidentDialog';
+import AIRecommendationDialog from '@/components/incidents/AIRecommendationDialog';
+import { supabase } from '@/integrations/supabase/client';
+import { formatDate } from '@/lib/Dateformat';
 
 interface IncidentHeaderProps {
   incident: Incident;
   statusUpdate: IncidentStatus | string;
   setStatusUpdate: (status: IncidentStatus) => void;
   onStatusChange: () => void;
-  formatDate: (date: Date) => string;
   getStatusColor: (status: IncidentStatus) => string;
   onCloseButtonClick?: () => void;
   onIncidentUpdate?: () => void;
+  isReadOnly?: boolean;
 }
 
 const IncidentHeader: React.FC<IncidentHeaderProps> = ({
   incident,
-  statusUpdate,
-  setStatusUpdate,
-  onStatusChange,
-  formatDate,
   getStatusColor,
   onCloseButtonClick,
-  onIncidentUpdate
+  onIncidentUpdate,
+  isReadOnly = false
 }) => {
   const navigate = useNavigate();
   const { user } = useAuth();
@@ -40,29 +40,66 @@ const IncidentHeader: React.FC<IncidentHeaderProps> = ({
   // Reopen dialog state
   const [showReopenDialog, setShowReopenDialog] = useState(false);
   const [reopenReason, setReopenReason] = useState('');
+  const [aiOpen, setAiOpen] = useState(false);
+  const [aiPayload, setAiPayload] = useState<Record<string, unknown> | null>(null);
+
+  const handleAiClick = async () => {
+    let policyTitles: string[] = [];
+    try {
+      const clientId = user?.clientId || user?.client?.id;
+      if (clientId) {
+        const { data, error } = await supabase.functions.invoke('edusafe-resource-client', {
+          body: { action: 'fetch_resources', data: { client_id: clientId } }
+        });
+        if (!error) {
+          policyTitles = (data?.resources || []).map((r: { title?: string }) => r?.title).filter(Boolean);
+        }
+      }
+    } catch (_) {
+      // no-op; proceed without policy docs
+    }
+    const payload: Record<string, unknown> = {
+      id: incident.id,
+      category: incident.category,
+      sub_category: incident.subcategory,
+      facility: incident.facility,
+      location: incident.location,
+      description: incident.description,
+      root_cause: incident.rootCause ?? incident.rootCauseAnalysis ?? null,
+      learning_points: incident.learningPoints ?? null,
+      action_taken: incident.actionTaken ?? null,
+      policy_docs: policyTitles,
+      recommended_action: incident.recommended_action ?? incident.recommendedAction ?? null,
+    };
+    setAiPayload(payload);
+    setAiOpen(true);
+  };
 
   // Get permissions for this specific incident
   const permissions = React.useMemo(() => {
-    if (!incident.reportedBy?.id) return { canEdit: false, canClose: false, canReopen: false };
+    if (isReadOnly || !incident.reportedBy?.id) return { canEdit: false, canClose: false, canReopen: false };
     
     return checkPermissions(
       incident.reportedBy.id,
       incident.owner?.id
     );
-  }, [incident.reportedBy?.id, incident.owner?.id, checkPermissions]);
+  }, [isReadOnly, incident.reportedBy?.id, incident.owner?.id, checkPermissions]);
 
   const handleEditClick = () => {
+    if (isReadOnly) return;
     console.log("Navigating to edit incident:", incident.id);
     navigate(`/incident/${incident.id}/edit`);
   };
 
   const handleCloseIncident = () => {
+    if (isReadOnly) return;
     if (onCloseButtonClick) {
       onCloseButtonClick();
     }
   };
 
   const handleReopenClick = () => {
+    if (isReadOnly) return;
     setReopenReason('');
     setShowReopenDialog(true);
   };
@@ -113,19 +150,19 @@ const IncidentHeader: React.FC<IncidentHeaderProps> = ({
     switch(status) {
       case 'Open':
         if (reopenCount > 0) {
-          return 'bg-orange-500 text-white border-orange-500';
+          return '!bg-orange-500 !text-white !border-orange-500';
         }
-        return 'bg-red-500 text-white border-red-500';
+        return '!bg-red-500 !text-white !border-red-500'; // Open status is red
       case 'In Progress':
-        return 'bg-yellow-500 text-white border-yellow-500';
+        return '!bg-yellow-500 !text-white !border-yellow-500';
       case 'Closed':
-        return 'bg-green-500 text-white border-green-500';
+        return '!bg-green-500 !text-white !border-green-500'; // Closed status is green
       case 'New':
-        return 'bg-blue-500 text-white border-blue-500';
+        return '!bg-blue-500 !text-white !border-blue-500';
       case 'On Hold':
-        return 'bg-gray-500 text-white border-gray-500';
+        return '!bg-gray-500 !text-white !border-gray-500';
       default:
-        return 'bg-gray-500 text-white border-gray-500';
+        return '!bg-gray-500 !text-white !border-gray-500';
     }
   };
 
@@ -139,8 +176,7 @@ const IncidentHeader: React.FC<IncidentHeaderProps> = ({
                 {incident.ticketId}
               </CardTitle>
               <Badge 
-                variant="secondary" 
-                className={`${getEnhancedStatusColor(incident.status)} font-medium px-3 py-1`}
+                className={`${getEnhancedStatusColor(incident.status)} !font-medium !px-3 !py-1 rounded-full border-2`}
               >
                 {getStatusText()}
               </Badge>
@@ -155,7 +191,7 @@ const IncidentHeader: React.FC<IncidentHeaderProps> = ({
             )}
           </div>
           
-          <div className="flex gap-2">
+          <div className="flex gap-2 justify-end min-w-[260px]">
             {/* Show Reopen button only if incident is Closed, not voided, and user has permission */}
             {incident.status === 'Closed' && !incident.isVoided && permissions.canReopen && (
               <Button 
@@ -192,6 +228,17 @@ const IncidentHeader: React.FC<IncidentHeaderProps> = ({
                 <Edit className="h-4 w-4" />
                 Edit
               </Button>
+            )}
+            {user?.client?.incidentRecommendedActionsEnabled !== false && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleAiClick}
+              className="flex items-center gap-2"
+              title="Recommended Actions"
+            >
+              <Sparkles className="h-4 w-4 text-black" />
+            </Button>
             )}
           </div>
         </div>
@@ -242,6 +289,7 @@ const IncidentHeader: React.FC<IncidentHeaderProps> = ({
 
         </div>
       </CardContent>
+      <AIRecommendationDialog open={aiOpen} onOpenChange={setAiOpen} incidentJson={aiPayload} incidentId={incident.id} incident={incident} />
       
       <ReopenIncidentDialog
         open={showReopenDialog}

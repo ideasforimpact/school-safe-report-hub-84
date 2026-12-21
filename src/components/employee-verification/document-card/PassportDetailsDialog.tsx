@@ -10,9 +10,8 @@ import {
 } from '@/components/ui/dialog';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Textarea } from '@/components/ui/textarea';
+import { TextareaWithVoice } from '@/components/ui/textarea-with-voice';
 import { Label } from '@/components/ui/label';
 import { Loader2, X, CheckCircle } from 'lucide-react';
 import { useEmployeeVerification } from '@/contexts/employee-verification/EmployeeVerificationContext';
@@ -23,7 +22,7 @@ import { useAuth } from '@/contexts/AuthContext';
 interface PassportDetailsDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  passportDetails: any;
+  passportDetails: Record<string, unknown>;
   documentId?: string;
   onVerificationUpdate?: () => void;
   readOnly?: boolean;
@@ -46,12 +45,12 @@ const PassportDetailsDialog: React.FC<PassportDetailsDialogProps> = ({
   const { user, employeeData } = useAuth();
   
   // Extract relevant information from the passport response (normalize nested shapes)
-  const payload = (passportDetails?.data?.data ?? passportDetails?.data ?? {}) as any;
+  const payload = (passportDetails?.data?.data ?? passportDetails?.data ?? {}) as Record<string, unknown>;
   const isSuccessful = passportDetails?.success && passportDetails?.status_code === 200;
   
   // Prepare profile image source supporting URL or raw base64 string
   const profileImageSrc = (() => {
-    const value = (payload as any)?.profile_image || (payload as any)?.photo || (payload as any)?.image || (payload as any)?.image_url;
+    const value = payload?.profile_image || payload?.photo || payload?.image || payload?.image_url;
     if (!value || typeof value !== 'string') return undefined;
     if (value.startsWith('http') || value.startsWith('https') || value.startsWith('data:')) return value;
     return `data:image/jpeg;base64,${value}`;
@@ -190,11 +189,6 @@ const PassportDetailsDialog: React.FC<PassportDetailsDialogProps> = ({
         <DialogHeader>
           <DialogTitle className="flex items-center space-x-2">
             <span>Passport Details</span>
-            {isSuccessful && (
-              <Badge className="bg-green-100 text-green-800 border-green-200">
-                Verified
-              </Badge>
-            )}
           </DialogTitle>
           <DialogDescription>
             Details retrieved from government database for passport {payload?.passport_number || payload?.passport_no || passportDetails?.passport_number || 'verification'}
@@ -260,7 +254,7 @@ const PassportDetailsDialog: React.FC<PassportDetailsDialogProps> = ({
               <Label htmlFor="rejectReason" className="text-sm font-medium">
                 Reason for reject <span className="text-red-500">*</span>
               </Label>
-              <Textarea
+              <TextareaWithVoice
                 id="rejectReason"
                 value={rejectReason}
                 onChange={(e) => setRejectReason(e.target.value)}

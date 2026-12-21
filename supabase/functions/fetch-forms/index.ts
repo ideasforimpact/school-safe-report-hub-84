@@ -1,6 +1,8 @@
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.4';
+import { getSupabaseUrl, getSupabaseAnonKey, getSupabaseServiceRoleKey } from '../_shared/env.ts';
+import { validateIPWhitelist } from '../_shared/safe-school/ipValidator.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -16,8 +18,8 @@ serve(async (req) => {
 
   try {
     const supabaseClient = createClient(
-      Deno.env.get('SUPABASE_URL') ?? '',
-      Deno.env.get('SUPABASE_ANON_KEY') ?? '',
+      getSupabaseUrl(),
+      getSupabaseAnonKey(),
       {
         global: {
           headers: { Authorization: req.headers.get('Authorization')! },
@@ -25,8 +27,8 @@ serve(async (req) => {
       }
     );
 
-    const { client_id } = await req.json();
-    
+    const { client_id, client_type_id } = await req.json();
+
     if (!client_id) {
       return new Response(
         JSON.stringify({ 
@@ -40,13 +42,38 @@ serve(async (req) => {
       );
     }
 
+    // Validate IP whitelist
+    const url = new URL(req.url);
+    const supabaseAdmin = createClient(getSupabaseUrl(), getSupabaseServiceRoleKey());
+    const ipValidation = await validateIPWhitelist(
+      supabaseAdmin,
+      req,
+      client_id,
+      url.pathname
+    );
+    
+    if (!ipValidation.allowed) {
+      return new Response(
+        JSON.stringify({ 
+          error: 'IP_NOT_WHITELISTED',
+          message: 'Access denied. Your IP address is not whitelisted for this client.'
+        }),
+        { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
+
     console.log(`Fetching forms for client: ${client_id}`);
 
-    const { data, error } = await supabaseClient
+    let formsQuery = supabaseClient
       .from('custom_forms')
       .select('*')
-      .eq('client_id', client_id)
-      .order('created_at', { ascending: false });
+      .eq('client_id', client_id);
+
+    if (client_type_id) {
+      formsQuery = formsQuery.eq('client_type_id', client_type_id);
+    }
+
+    const { data, error } = await formsQuery.order('created_at', { ascending: false });
 
     if (error) {
       console.error('Error fetching forms:', error);

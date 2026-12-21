@@ -1,21 +1,38 @@
 import React from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip } from 'recharts';
+import type { TooltipProps } from 'recharts';
+import type { ValueType, NameType } from 'recharts/types/component/DefaultTooltipContent';
+import { useModuleEnabled } from '@/hooks/useModuleAccess';
 
 interface SafetyPerformanceGaugesProps {
   stats: {
     openIncidents: number;
+    openIncidentOlder7days?: number;
     totalEmployees: number;
     employeesVerified: number;
     totalVehicles: number;
     vehiclesVerified?: number;
     activeAssessments?: number;
+    overdueAssessments?: number;
     incidentsLastMonth: number;
+    // Add existence checks
+    IncidentRecordsExist: boolean;
+    AssessmentRecordsExist: boolean;
+    VehicleRecordsExist: boolean;
+    EmployeeRecordsExist: boolean;
+    FormSubmissionRecordsExist: boolean;
   };
   loading: boolean;
 }
 
 const SafetyPerformanceGauges = ({ stats, loading }: SafetyPerformanceGaugesProps) => {
+  const isModuleEnabled = useModuleEnabled();
+  const hasIncidents = isModuleEnabled('incidents');
+  const hasAssessments = isModuleEnabled('assessments');
+  const hasTransportSafety = isModuleEnabled('transport safety');
+  const hasEmployeeVerification = isModuleEnabled('employee verification');
+
   console.log('🔍 SafetyPerformanceGauges - Raw stats received at:', new Date().toISOString(), stats);
   console.log('🔍 SafetyPerformanceGauges - Key values:');
   console.log('  - stats.totalEmployees:', stats.totalEmployees);
@@ -25,46 +42,71 @@ const SafetyPerformanceGauges = ({ stats, loading }: SafetyPerformanceGaugesProp
   console.log('  - stats.activeAssessments:', stats.activeAssessments);
   console.log('  - stats.openIncidents:', stats.openIncidents);
 
+  // Check if all required data exists AND the employee actually has access to every
+  // module feeding the composite score — otherwise Overall Safety Score would blend in
+  // modules the employee can't see, misrepresenting it as their real safety posture.
+  const allDataExists = stats.IncidentRecordsExist &&
+                       stats.AssessmentRecordsExist &&
+                       stats.VehicleRecordsExist &&
+                       stats.EmployeeRecordsExist &&
+                       hasIncidents && hasAssessments && hasTransportSafety && hasEmployeeVerification
+
   // Calculate Employee Compliance score = 100 * (number of verified employees / number of active employees)
-  const employeeComplianceScore = stats.totalEmployees > 0 
-    ? Math.round(100 * (stats.employeesVerified / stats.totalEmployees)) 
-    : 0;
+  const employeeComplianceScore = stats.EmployeeRecordsExist && hasEmployeeVerification && stats.totalEmployees > 0
+    ? Math.round(100 * (stats.employeesVerified / stats.totalEmployees))
+    : null;
 
   console.log('🔍 Employee Compliance Score Calculation:');
+  console.log('  - EmployeeRecordsExist:', stats.EmployeeRecordsExist);
   console.log('  - Number of verified employees:', stats.employeesVerified);
   console.log('  - Number of active employees:', stats.totalEmployees);
-  console.log('  - Calculation: 100 * (', stats.employeesVerified, '/', stats.totalEmployees, ') =', employeeComplianceScore);
   console.log('  - Final Employee Compliance Score:', employeeComplianceScore);
+  console.log('  - Overall status',stats)
 
   // Calculate Vehicle Compliance score = 100 * (number of verified vehicles / number of vehicles)
-  const vehicleComplianceScore = stats.totalVehicles > 0 
-    ? Math.round(100 * ((stats.vehiclesVerified || 0) / stats.totalVehicles)) 
-    : 0;
+  const vehicleComplianceScore = stats.VehicleRecordsExist && hasTransportSafety && stats.totalVehicles > 0
+    ? Math.round(100 * ((stats.vehiclesVerified || 0) / stats.totalVehicles))
+    : null;
 
   console.log('🔍 Vehicle Compliance Score Calculation:');
+  console.log('  - VehicleRecordsExist:', stats.VehicleRecordsExist);
   console.log('  - Number of verified vehicles:', stats.vehiclesVerified || 0);
   console.log('  - Number of vehicles:', stats.totalVehicles);
-  console.log('  - Calculation: 100 * (', stats.vehiclesVerified || 0, '/', stats.totalVehicles, ') =', vehicleComplianceScore);
   console.log('  - Final Vehicle Compliance Score:', vehicleComplianceScore);
 
   // Calculate Incidents Score = max(100 - 20 * Open Incidents, 0)
-  const incidentsScore = Math.max(100 - 20 * stats.openIncidents, 0);
+  const incidentsScore = stats.IncidentRecordsExist && hasIncidents
+    ? Math.max(100 - 20 * (stats.openIncidentOlder7days || 0), 0)
+    : null;
 
   console.log('🔍 Incidents Score Calculation:');
   console.log('  - Number of open incidents:', stats.openIncidents);
   console.log('  - Calculation: max(100 - 20 *', stats.openIncidents, ', 0) = max(', 100 - 20 * stats.openIncidents, ', 0) =', incidentsScore);
   console.log('  - Final Incidents Score:', incidentsScore);
-
-  // Calculate Overall Safety Score = weighted average of individual scores
-  // Employee Compliance (30%) + Vehicle Compliance (20%) + Assessment Activity (15%) + Incident Management (35%)
-  const assessmentActivityScore = stats.activeAssessments ? Math.min(100, (stats.activeAssessments / 10) * 100) : 0; // Normalize to 0-100 based on assessment count
+  console.log('  - Number of open incidents older than 7 days:', stats.openIncidentOlder7days);
   
-  const overallSafetyScore = Math.round(
-    (0.3 * employeeComplianceScore) + 
-    (0.2 * vehicleComplianceScore) + 
-    (0.15 * assessmentActivityScore) + 
-    (0.20 * incidentsScore)
-  );
+
+  // Calculate Assessment Activity Score (new formula)
+  // CASE WHEN ActiveAssessments = 0 THEN 100
+  //      WHEN OverdueAssessments = 0 THEN 100
+  //      ELSE 100 * (OverdueAssessments / ActiveAssessments)
+  const activeA = stats.AssessmentRecordsExist ? (stats.activeAssessments || 0) : 0;
+  const overdueA = stats.AssessmentRecordsExist ? (stats.overdueAssessments || 0) : 0;
+  const assessmentActivityScore = stats.AssessmentRecordsExist && hasAssessments
+    ? (activeA === 0 || overdueA === 0
+        ? 100
+        : Math.min(100, Math.round(100 * (overdueA * 1.0 / activeA))))
+    : null;
+  
+  // Overall Safety Score - only calculate if all data exists
+  const overallSafetyScore = allDataExists 
+    ? Math.round(
+        (0.3 * (employeeComplianceScore || 0)) + 
+        (0.2 * (vehicleComplianceScore || 0)) + 
+        (0.25 * (assessmentActivityScore || 0)) + 
+        (0.25 * (incidentsScore || 0))
+      )
+    : null;
 
   console.log('🔍 Assessment Activity Score Calculation:');
   console.log('  - Active Assessments:', stats.activeAssessments || 0);
@@ -91,14 +133,25 @@ const SafetyPerformanceGauges = ({ stats, loading }: SafetyPerformanceGaugesProp
   console.log('  - Overall Safety Score:', overallSafetyScore, '%');
   console.log('  - Raw stats received:', stats);
 
-  const createGaugeData = (percentage: number, color: string) => [
-    { name: 'Completed', value: percentage, color: color },
-    { name: 'Remaining', value: 100 - percentage, color: '#e5e7eb' }
-  ];
+  const createGaugeData = (percentage: number | null, color: string) => {
+    if (percentage === null) {
+      return [
+        { name: 'N/A', value: 100, color: '#9ca3af' }
+      ];
+    }
+    return [
+      { name: 'Completed', value: percentage, color: color },
+      { name: 'Remaining', value: 100 - percentage, color: '#e5e7eb' }
+    ];
+  };
 
-  const getScoreInfo = (score: number) => {
+  const getScoreInfo = (score: number | null) => {
     console.log('🎨 Color/Status Determination for score:', score);
     
+    if (score === null) {
+      console.log('  - Score is null: N/A (Gray)');
+      return { color: '#9ca3af', status: 'N/A', textColor: 'text-gray-500', bgColor: 'bg-gray-100', textBgColor: 'text-gray-600' };
+    }
     if (score <= 20) {
       console.log('  - Score <= 20: Poor (Red)');
       return { color: '#ef4444', status: 'Poor', textColor: 'text-red-600', bgColor: 'bg-red-100', textBgColor: 'text-red-800' }; // red
@@ -116,39 +169,45 @@ const SafetyPerformanceGauges = ({ stats, loading }: SafetyPerformanceGaugesProp
       return { color: '#10b981', status: 'Excellent', textColor: 'text-green-600', bgColor: 'bg-green-100', textBgColor: 'text-green-800' }; // green
     }
   };
-
+  
   const gauges = [
     {
       title: 'Overall Safety Score',
       value: overallSafetyScore,
       data: createGaugeData(overallSafetyScore, getScoreInfo(overallSafetyScore).color),
-      description: 'Comprehensive safety performance',
-      scoreInfo: getScoreInfo(overallSafetyScore)
+      description: allDataExists ? 'Comprehensive safety performance' : 'Setup Required',
+      scoreInfo: getScoreInfo(overallSafetyScore),
     },
     {
       title: 'Employee Compliance',
       value: employeeComplianceScore,
       data: createGaugeData(employeeComplianceScore, getScoreInfo(employeeComplianceScore).color),
-      description: `${stats.employeesVerified}/${stats.totalEmployees} verified`,
-      scoreInfo: getScoreInfo(employeeComplianceScore)
+      description: stats.EmployeeRecordsExist && hasEmployeeVerification
+        ? `${stats.employeesVerified}/${stats.totalEmployees} verified`
+        : 'No employee data available',
+      scoreInfo: getScoreInfo(employeeComplianceScore),
     },
     {
       title: 'Vehicle Compliance',
       value: vehicleComplianceScore,
       data: createGaugeData(vehicleComplianceScore, getScoreInfo(vehicleComplianceScore).color),
-      description: `${stats.vehiclesVerified || 0}/${stats.totalVehicles} compliant`,
-      scoreInfo: getScoreInfo(vehicleComplianceScore)
+      description: stats.VehicleRecordsExist && hasTransportSafety
+        ? `${stats.vehiclesVerified || 0}/${stats.totalVehicles} compliant`
+        : 'No vehicle data available',
+      scoreInfo: getScoreInfo(vehicleComplianceScore),
     },
     {
       title: 'Incident Management',
       value: incidentsScore,
       data: createGaugeData(incidentsScore, getScoreInfo(incidentsScore).color),
-      description: `${stats.openIncidents} open incidents`,
-      scoreInfo: getScoreInfo(incidentsScore)
+      description: stats.IncidentRecordsExist && hasIncidents
+        ? `${stats.openIncidents} open incidents`
+        : 'No incident data available',
+      scoreInfo: getScoreInfo(incidentsScore),
     }
   ];
 
-  const CustomTooltip = ({ active, payload }: any) => {
+  const CustomTooltip = ({ active, payload }: TooltipProps<ValueType, NameType>) => {
     if (active && payload && payload.length) {
       const data = payload[0];
       return (
@@ -168,7 +227,7 @@ const SafetyPerformanceGauges = ({ stats, loading }: SafetyPerformanceGaugesProp
         </CardHeader>
         <CardContent>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-            {Array.from({ length: 4 }).map((_, index) => (
+            {Array.from({ length: gauges.length }).map((_, index) => (
               <div key={index} className="text-center space-y-4 animate-pulse">
                 <div className="h-32 w-32 bg-gray-200 rounded-full mx-auto"></div>
                 <div className="space-y-2">
@@ -215,8 +274,8 @@ const SafetyPerformanceGauges = ({ stats, loading }: SafetyPerformanceGaugesProp
                 </ResponsiveContainer>
                 <div className="absolute inset-0 flex items-center justify-center">
                   <div className="text-center">
-                    <div className={`text-2xl font-bold ${gauge.scoreInfo.textColor}`}>
-                      {gauge.value}%
+                    <div className={`text-lg font-bold ${gauge.scoreInfo.textColor}`}>
+                      {gauge.value !== null ? `${gauge.value}%` : 'N/A'}
                     </div>
                   </div>
                 </div>

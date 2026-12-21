@@ -1,9 +1,14 @@
 import React from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { PieChart, Pie, Cell, ResponsiveContainer, Legend, Tooltip } from 'recharts';
+import type { TooltipProps } from 'recharts';
+import type { ValueType, NameType } from 'recharts/types/component/DefaultTooltipContent';
 import { supabase } from '@/integrations/supabase/client';
 import { useQuery } from '@tanstack/react-query';
 import { useAuth } from '@/contexts/AuthContext';
+import { useModuleEnabled, useHasAnyDashboardModule } from '@/hooks/useModuleAccess';
+import { useEmployeeStore } from '@/store/EmployeeContext';
+import { isEmployeeSuperAdmin, isModuleAdmin } from '@/store/employeeSelectors';
 
 interface CategoryImpactAnalysisProps {
   loading?: boolean;
@@ -11,81 +16,51 @@ interface CategoryImpactAnalysisProps {
 
 const CategoryImpactAnalysis = ({ loading = false }: CategoryImpactAnalysisProps) => {
   const { employeeData } = useAuth();
+  const { state } = useEmployeeStore();
+  const isModuleEnabled = useModuleEnabled();
+  const hasAnyDashboardModule = useHasAnyDashboardModule();
+  const hasIncidents = isModuleEnabled('incidents');
+  const isSuperAdmin = isEmployeeSuperAdmin(state);
+  const hasIncidentAdmin = isModuleAdmin(state, 'incidents');
+  const currentEmployeeId = state.employeeData?.id;
 
-  const { data: categoryData = [], isLoading } = useQuery({
-    queryKey: ['category-impact-analysis', employeeData?.clientId],
+  const { data: fetchedCategoryData = [], isLoading } = useQuery({
+    queryKey: ['category-impact-analysis', employeeData?.clientId, currentEmployeeId, isSuperAdmin, hasIncidentAdmin],
     queryFn: async () => {
       if (!employeeData?.clientId) return [];
-
-      // Get incidents with categories and subcategories
-      const { data: incidents } = await supabase
-        .from('incidents')
-        .select(`
-          id,
-          category_id,
-          subcategory_id,
-          incident_categories!inner(id, name),
-          incident_subcategories(id, name)
-        `)
-        .eq('client_id', employeeData.clientId);
-
-      if (!incidents) return [];
-
-      // Group by category
-      const categoryMap = new Map();
-      
-      incidents.forEach(incident => {
-        if (!incident.incident_categories) return;
-        
-        const categoryName = incident.incident_categories.name;
-        
-        if (!categoryMap.has(categoryName)) {
-          categoryMap.set(categoryName, {
-            name: categoryName,
-            value: 0,
-            subcategories: new Map()
-          });
-        }
-        
-        const category = categoryMap.get(categoryName);
-        category.value += 1;
-        
-        // Track subcategories
-        if (incident.incident_subcategories) {
-          const subName = incident.incident_subcategories.name;
-          const currentCount = category.subcategories.get(subName) || 0;
-          category.subcategories.set(subName, currentCount + 1);
-        }
+      const { data, error } = await supabase.functions.invoke('dashboard-stats', {
+        body: {
+          action: 'category_impact',
+          client_id: employeeData.clientId,
+          employee_id: currentEmployeeId,
+          is_super_admin: isSuperAdmin,
+          has_incident_admin: hasIncidentAdmin,
+        },
       });
-
-      return Array.from(categoryMap.values())
-        .map(category => ({
-          ...category,
-          subcategories: Array.from(category.subcategories.entries())
-            .map(([name, count]) => ({ name, count }))
-            .sort((a, b) => b.count - a.count)
-            .slice(0, 3) // Top 3 subcategories
-        }))
-        .sort((a, b) => b.value - a.value);
+      if (error) throw error;
+      return data?.data ?? [];
     },
-    enabled: !!employeeData?.clientId,
+    enabled: !!employeeData?.clientId && hasIncidents,
   });
+
+  // Use hasIncidents to control displayed data, since disabling the query keeps cached results.
+  const categoryData = hasIncidents ? fetchedCategoryData : [];
 
   // Colors for categories
   const COLORS = [
-    'hsl(var(--chart-1))',
-    'hsl(var(--chart-2))',
-    'hsl(var(--chart-3))',
-    'hsl(var(--chart-4))',
-    'hsl(var(--chart-5))',
-    'hsl(var(--primary))',
-    'hsl(var(--secondary))',
-    'hsl(var(--accent))'
+    '#1E40AF', // Royal Blue
+    '#065F46', // Emerald Green
+    '#7C2D12', // Burgundy
+    '#4C1D95', // Royal Purple
+    '#92400E', // Antique Gold
+    '#0F172A', // Midnight Navy
+    '#9F1239', // Wine Red
+    '#1F2937', // Charcoal Slate
   ];
 
-  const CustomTooltip = ({ active, payload }: any) => {
+  const CustomTooltip = ({ active, payload }: TooltipProps<ValueType, NameType>) => {
     if (active && payload && payload.length) {
-      const data = payload[0].payload;
+      const data = payload[0].payload as { name: string; value: number; subcategories?: { name: string; count: number }[] };
       return (
         <div className="bg-background border border-border rounded-lg p-3 shadow-lg">
           <p className="font-semibold">{data.name}</p>
@@ -95,7 +70,7 @@ const CategoryImpactAnalysis = ({ loading = false }: CategoryImpactAnalysisProps
           {data.subcategories && data.subcategories.length > 0 && (
             <div className="mt-2 pt-2 border-t border-border">
               <p className="text-xs font-medium mb-1">Top subcategories:</p>
-              {data.subcategories.map((sub: any, index: number) => (
+              {data.subcategories.map((sub, index) => (
                 <p key={index} className="text-xs text-muted-foreground">
                   • {sub.name}: {sub.count}
                 </p>
@@ -107,6 +82,12 @@ const CategoryImpactAnalysis = ({ loading = false }: CategoryImpactAnalysisProps
     }
     return null;
   };
+
+  // No Incidents access — hide the card entirely, unless the employee has no real
+  // module at all (only Dashboard, or nothing), where it shows its empty state instead.
+  if (!hasIncidents && hasAnyDashboardModule) {
+    return null;
+  }
 
   if (loading || isLoading) {
     return (
@@ -134,7 +115,7 @@ const CategoryImpactAnalysis = ({ loading = false }: CategoryImpactAnalysisProps
       <CardContent>
         {categoryData.length > 0 ? (
           <div className="space-y-4">
-            <div className="h-64">
+            <div className="h-96">
               <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
                   <Pie

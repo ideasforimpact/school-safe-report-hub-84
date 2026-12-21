@@ -1,24 +1,36 @@
 
-import React from 'react';
-import { FileX, FileCheck, ShieldAlert, AlertCircle } from 'lucide-react';
+import React, { useState } from 'react';
+import { FileX, FileCheck, ShieldAlert } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import DocumentStatusBadge from '@/components/transport-safety/DocumentStatusBadge';
 import { Vehicle } from '@/types/transportSafety';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
+import { formatDate } from '@/lib/Dateformat';
 import { 
   getDocumentStatus, 
-  getDocumentStatusColor,
-  findVerificationField,
-  getLatestVerificationLog
+  getDocumentStatusColor
 } from '@/utils/transport-safety/documentStatusUtils';
+import ChallanDetailsDialog from '../ChallanDetailsDialog';
 
 interface VehicleDocumentsCardProps {
   vehicle: Vehicle;
 }
 
+interface RawChallanPayload {
+  challan_details?: { challans?: unknown[] };
+  challan_data?: unknown[];
+}
+
+interface ChallanLogEntry {
+  data?: { status_code?: number; data?: RawChallanPayload };
+  provider?: string;
+}
+
 const VehicleDocumentsCard: React.FC<VehicleDocumentsCardProps> = ({ vehicle }) => {
-  const { id: vehicleId, documents } = vehicle;
+  const { documents } = vehicle;
+  const vehicleChallans = vehicle.vehicleChallans || null;
+  const [showChallanDetails, setShowChallanDetails] = useState(false);
   
   // Check if vehicle has verification data
   const hasVerificationData = vehicle.verificationData && vehicle.verificationData.length > 0;
@@ -27,7 +39,18 @@ const VehicleDocumentsCard: React.FC<VehicleDocumentsCardProps> = ({ vehicle }) 
   const insuranceStatus = hasVerificationData ? getDocumentStatus(vehicle, 'insurance') : { status: 'unverified', expiryDate: null };
   const fcStatus = hasVerificationData ? getDocumentStatus(vehicle, 'fitness') : { status: 'unverified', expiryDate: null };
   const pollutionStatus = hasVerificationData ? getDocumentStatus(vehicle, 'pollution') : { status: 'unverified', expiryDate: null };
-  
+
+  // Overall status across the three core documents: worst case wins.
+  const coreStatuses = [insuranceStatus.status, fcStatus.status, pollutionStatus.status];
+  const allMissing = coreStatuses.every(status => status === 'missing');
+  const overallStatus = !hasVerificationData || allMissing
+    ? { label: 'Not Available', className: 'bg-gray-100 border-gray-200 text-gray-800' }
+    : coreStatuses.some(status => status === 'expired' || status === 'missing')
+    ? { label: 'Expired', className: 'bg-red-100 border-red-200 text-red-800' }
+    : coreStatuses.some(status => status === 'expiring_soon')
+    ? { label: 'Expiring Soon', className: 'bg-yellow-100 border-yellow-200 text-yellow-800' }
+    : { label: 'Valid', className: 'bg-green-100 border-green-200 text-green-800' };
+
   const getDocumentIcon = (status: string) => {
     switch (status) {
       case 'valid':
@@ -37,6 +60,8 @@ const VehicleDocumentsCard: React.FC<VehicleDocumentsCardProps> = ({ vehicle }) 
         return <FileX className="h-4 w-4 text-red-600" />;
       case 'expiring_soon':
         return <ShieldAlert className="h-4 w-4 text-yellow-600" />;
+      case 'not_applicable':
+        return <FileCheck className="h-4 w-4 text-green-600" />;
       case 'unverified':
         return <FileX className="h-4 w-4 text-gray-400" />;
       default:
@@ -44,78 +69,55 @@ const VehicleDocumentsCard: React.FC<VehicleDocumentsCardProps> = ({ vehicle }) 
     }
   };
   
-  // Check for challan details in verification data
-  const hasChallanFromApi = () => {
-    if (!hasVerificationData) return false;
-    
-    // Find the verification_log entry
-    const logEntry = vehicle.verificationData.find(item => item.field === 'verification_log');
-    if (!logEntry || !logEntry.value) return false;
-    
-    // Get the latest verification log
-    const latestLog = getLatestVerificationLog(vehicle);
-    if (!latestLog) return false;
-    
-    // Find challan_details in the latest log
-    const challanDetails = latestLog.find(item => item.field === 'challan_details');
-    if (challanDetails && challanDetails.value && 
-        challanDetails.value.challan_details && 
-        challanDetails.value.challan_details.challans && 
-        challanDetails.value.challan_details.challans.length > 0) {
-      return true;
-    }
-    
-    return false;
-  };
-  
-  // Get the latest challan data from verification log
-  const getChallanDetails = () => {
-    if (!hasVerificationData) return null;
-    
-    // Get the latest verification log
-    const latestLog = getLatestVerificationLog(vehicle);
-    if (!latestLog) return null;
-    
-    // Find challan_details in the latest log
-    const challanDetails = latestLog.find(item => item.field === 'challan_details');
-    if (challanDetails && challanDetails.value && challanDetails.value.challan_details) {
-      return challanDetails.value.challan_details.challans || [];
-    }
-    
-    return null;
-  };
-  
-  const hasChallanFromNotes = () => {
-    // Check for any specific notes or properties that indicate a challan
-    return documents.some(doc => 
-      doc.notes?.toLowerCase().includes('challan') || 
-      doc.issuedBy?.toLowerCase().includes('police') ||
-      doc.provider?.toLowerCase().includes('police')
-    );
-  };
-  
-  const hasChallan = () => {
-    return hasChallanFromApi() || hasChallanFromNotes();
-  };
-  
-  // Format date in a user-friendly way
-  const formatDate = (dateStr: Date | null | undefined): string => {
-    if (!dateStr) return 'Not Available';
-    
-    try {
-      return new Date(dateStr).toLocaleDateString();
-    } catch (e) {
-      return 'Invalid Date';
-    }
-  };
+  const latestSuccessLog = React.useMemo(() => {
+    const logs = vehicleChallans?.challan_history_log;
+    if (!logs || typeof logs !== 'object') return null;
 
-  // Get challan details for display
-  const challanDetails = getChallanDetails();
+    const successLogs = Object.entries(logs).filter(
+      ([, entry]: [string, ChallanLogEntry]) => entry?.data?.status_code === 200
+    );
+
+    if (successLogs.length === 0) return null;
+
+    successLogs.sort(
+      ([a], [b]) => new Date(b).getTime() - new Date(a).getTime()
+    );
+
+    const [timestamp, log] = successLogs[0] as [string, ChallanLogEntry];
+
+    return {
+      timestamp,
+      provider: log.provider,
+      data: log.data?.data,
+    };
+  }, [vehicleChallans]);
+  
+
+ const challanCount = React.useMemo(() => {
+    const challanData = latestSuccessLog?.data;
+    if (!challanData) return 0;
+
+    if (Array.isArray(challanData.challan_data)) {
+      return challanData.challan_data.length;
+    }
+
+    if (challanData?.challan_details?.challans) {
+      return challanData.challan_details.challans.length;
+    }
+
+    return 0;
+  }, [latestSuccessLog]);
+
 
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base text-left">Document Status</CardTitle>
+        <div className="flex items-center gap-2">
+          <CardTitle className="text-base text-left">Document Status</CardTitle>
+          <Badge variant="outline" className={cn("text-xs px-2 py-1", overallStatus.className)}>
+            {overallStatus.label}
+          </Badge>
+        </div>
       </CardHeader>
       <CardContent>
         {/* Document expiry details section */}
@@ -132,7 +134,7 @@ const VehicleDocumentsCard: React.FC<VehicleDocumentsCardProps> = ({ vehicle }) 
               )}
             >
               {getDocumentIcon(insuranceStatus.status)}
-              <span>Expires: {hasVerificationData ? formatDate(insuranceStatus.expiryDate) : 'Not Available'}</span>
+              <span>Expires: {hasVerificationData && insuranceStatus.expiryDate ? formatDate(insuranceStatus.expiryDate) : 'Not Available'}</span>
             </Badge>
           </div>
           
@@ -148,7 +150,7 @@ const VehicleDocumentsCard: React.FC<VehicleDocumentsCardProps> = ({ vehicle }) 
               )}
             >
               {getDocumentIcon(fcStatus.status)}
-              <span>Expires: {hasVerificationData ? formatDate(fcStatus.expiryDate) : 'Not Available'}</span>
+              <span>Expires: {hasVerificationData && fcStatus.expiryDate ? formatDate(fcStatus.expiryDate) : 'Not Available'}</span>
             </Badge>
           </div>
           
@@ -164,63 +166,37 @@ const VehicleDocumentsCard: React.FC<VehicleDocumentsCardProps> = ({ vehicle }) 
               )}
             >
               {getDocumentIcon(pollutionStatus.status)}
-              <span>Expires: {hasVerificationData ? formatDate(pollutionStatus.expiryDate) : 'Not Available'}</span>
+              <span>
+                {pollutionStatus.status === 'not_applicable'
+                  ? 'Not Applicable'
+                  : `Expires: ${hasVerificationData && pollutionStatus.expiryDate ? formatDate(pollutionStatus.expiryDate) : 'Not Available'}`}
+              </span>
             </Badge>
           </div>
           
           <div className="flex justify-between items-center">
             <span className="text-sm font-medium">Challan Status</span>
-            {hasVerificationData ? (
-              hasChallan() ? (
-                <Badge variant="outline" className="bg-orange-100 border-orange-200 text-orange-800 text-xs flex items-center gap-1">
-                  <AlertCircle className="h-4 w-4 text-orange-600" />
-                  <span>Pending Challan</span>
-                </Badge>
-              ) : (
-                <Badge variant="outline" className="bg-green-100 border-green-200 text-green-800 text-xs flex items-center gap-1">
-                  <span>No Pending Challans</span>
-                </Badge>
-              )
+            {challanCount > 0 ? (
+              <button
+                onClick={() => setShowChallanDetails(true)}
+                className="text-blue-600 hover:text-blue-800 text-xs font-medium underline cursor-pointer"
+              >
+                Click here to View Details
+              </button>
             ) : (
-              <Badge variant="outline" className="bg-gray-100 border-gray-200 text-gray-800 text-xs flex items-center gap-1">
-                <span>Not Available</span>
+              <Badge variant="outline" className="bg-green-100 border-green-200 text-green-800 text-xs flex items-center gap-1">
+                <span>No Challan Found</span>
               </Badge>
             )}
           </div>
         </div>
 
-        {/* Display challan details if available from API */}
-        {challanDetails && challanDetails.length > 0 && (
-          <div className="mb-4">
-            <h3 className="text-sm font-semibold mb-2 text-left">Challan Details</h3>
-            <div className="space-y-2 border rounded-md p-3 bg-orange-50">
-              {challanDetails.map((challan: any, index: number) => (
-                <div key={index} className="border-b border-orange-200 pb-2 last:border-b-0 last:pb-0">
-                  <div className="flex justify-between text-xs">
-                    <span className="font-medium">Challan No:</span>
-                    <span className="text-gray-900">{challan.challan_number || 'N/A'}</span>
-                  </div>
-                  <div className="flex justify-between text-xs">
-                    <span className="font-medium">Amount:</span>
-                    <span>₹{challan.amount || '0'}</span>
-                  </div>
-                  <div className="flex justify-between text-xs">
-                    <span className="font-medium">Status:</span>
-                    <span className={challan.challan_status?.toUpperCase() === 'DISPOSED' || challan.challan_status?.toUpperCase() === 'PAID' ? 'text-green-600' : 'text-red-600'}>
-                      {challan.challan_status || 'UNPAID'}
-                    </span>
-                  </div>
-                  {challan.challan_date && (
-                    <div className="flex justify-between text-xs">
-                      <span className="font-medium">Date:</span>
-                      <span>{challan.challan_date}</span>
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
+        {/* Challan Details Dialog */}
+        <ChallanDetailsDialog
+          open={showChallanDetails}
+          onOpenChange={setShowChallanDetails}
+          vehicleChallans={vehicleChallans}
+        />
 
         <div className="space-y-4">
           {documents.map(document => (
@@ -230,7 +206,7 @@ const VehicleDocumentsCard: React.FC<VehicleDocumentsCardProps> = ({ vehicle }) 
                   {document.type.charAt(0).toUpperCase() + document.type.slice(1)}
                 </div>
                 <div className="text-sm text-gray-500 text-left">
-                  Expires: {new Date(document.expiryDate).toLocaleDateString()}
+                  Expires: {document.expiryDate ? formatDate(document.expiryDate) : 'Not Available'}
                 </div>
               </div>
               <DocumentStatusBadge status={document.status} />

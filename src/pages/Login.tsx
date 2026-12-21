@@ -3,10 +3,9 @@ import React, { useState, useEffect, useRef } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { AlertCircle, ShieldCheck, LogIn } from "lucide-react";
-import { Separator } from "@/components/ui/separator";
+import { AlertCircle, LogIn } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { providerConfigs } from "@/utils/authProviders";
@@ -133,7 +132,7 @@ const Login = () => {
       // Get the current origin for constructing redirect URL
       const origin = window.location.origin;
       // Always redirect to dashboard after login
-      const redirectTo = `${origin}/dashboard`;
+      const redirectTo = `${origin}/callback`;
       
       // Use signInWithOAuth to redirect to Google's login page
       const { error } = await supabase.auth.signInWithOAuth({
@@ -167,27 +166,34 @@ const Login = () => {
     try {
       setMicrosoftLoading(true);
       setError("");
-      
+
       const origin = window.location.origin;
-      const redirectTo = `${origin}/dashboard`;
-      
+      // Route through /callback so AuthProvider.onAuthStateChange runs validate-employee
+      // + module resolution BEFORE we land on a real page. Previously this went straight
+      // to /dashboard which raced ahead of Redux hydration.
+      const redirectTo = `${origin}/callback`;
+
       const { error } = await supabase.auth.signInWithOAuth({
         provider: 'azure',
         options: {
           redirectTo: redirectTo,
+          // Match the Google scope shape — we only need basic identity claims; the
+          // employees-table lookup downstream is what actually authorises the user.
+          scopes: 'openid profile email',
           queryParams: {
             ts: new Date().getTime().toString()
           }
         }
       });
-      
+
       if (error) {
         console.error("Microsoft login error:", error);
         toast.error("Microsoft login failed. Please try again.");
         setError(`Microsoft authentication failed: ${error.message}`);
         setMicrosoftLoading(false);
       }
-      
+      // Successful OAuth will redirect the page; no else branch needed.
+
     } catch (err) {
       console.error("Microsoft login unexpected error:", err);
       setError("An error occurred with Microsoft login. Please try again.");
@@ -236,13 +242,15 @@ const Login = () => {
       <div className="w-full max-w-md relative z-10">
         <div className="text-center mb-8">
           <div className="flex justify-center">
-            <div className="p-3 bg-white/30 backdrop-blur-md rounded-full border border-white/40 shadow-lg shadow-blue-200/20">
-              <ShieldCheck className="h-12 w-12 text-blue-600" />
-            </div>
+            <img 
+              src="/safeschool_weblogo.png" 
+              alt="Safe School Logo" 
+              className="h-20 w-auto object-contain"
+            />
           </div>
           <h1 className="text-3xl font-bold text-slate-700 mt-4">Safe School</h1>
-          <p className="text-slate-600 mt-1">Incident Management System</p>
-          <p className="text-sm text-slate-500 mt-2">Sign in to start protecting your school community</p>
+          <p className="text-slate-600 mt-1">School Safety Compliance System</p>
+          <p className="text-sm text-slate-500 mt-2">Protecting What Matters Most, Aligned With India's Child Safety Framework</p>
         </div>
 
         {/* Enhanced Glassy Card with Pastel Shadows */}
@@ -293,9 +301,9 @@ const Login = () => {
               </Button>
               
               {/* Enhanced Microsoft SSO button */}
-              <Button 
-                type="button" 
-                variant="outline" 
+              <Button
+                type="button"
+                variant="outline"
                 className="w-full flex items-center gap-3 justify-center bg-slate-800/95 hover:bg-slate-800 backdrop-blur-sm border border-slate-600/40 text-white shadow-lg shadow-slate-400/15 transition-all transform hover:scale-[1.02] hover:shadow-xl hover:shadow-slate-400/25 py-6 rounded-xl"
                 onClick={handleMicrosoftLogin}
                 disabled={googleLoading || microsoftLoading || zohoLoading || isLoading}
@@ -310,7 +318,7 @@ const Login = () => {
               </Button>
               
               {/* Enhanced Zoho SSO button */}
-              <Button 
+              {/* <Button 
                 type="button" 
                 variant="outline" 
                 className="w-full flex items-center gap-3 justify-center bg-teal-500/95 hover:bg-teal-600/95 backdrop-blur-sm border border-teal-300/40 text-white shadow-lg shadow-teal-200/15 transition-all transform hover:scale-[1.02] hover:shadow-xl hover:shadow-teal-200/25 py-6 rounded-xl"
@@ -319,30 +327,36 @@ const Login = () => {
               >
                 <LogIn className="h-5 w-5" />
                 <span className="text-base font-medium">{zohoLoading ? "Connecting..." : "Sign in with Zoho"}</span>
-              </Button>
+              </Button> */}
             </div>
           </CardContent>
-          <CardFooter className="flex-col gap-3">
-            <div className="w-full flex items-center gap-2 my-2">
-              <Separator className="flex-1 bg-slate-300/60" />
-              <span className="text-xs text-slate-500">NEED HELP?</span>
-              <Separator className="flex-1 bg-slate-300/60" />
-            </div>
-            
-            <Button 
-              type="button" 
-              variant="ghost" 
-              onClick={() => navigate('/home')} 
-              className="w-full transition-all hover:bg-white/60 backdrop-blur-sm text-slate-600 hover:text-slate-800 rounded-xl"
-            >
-              Back to Home
-            </Button>
-            
-            <p className="text-xs text-center text-slate-500 mt-4">
-              Contact your administrator if you're having trouble signing in
-            </p>
-          </CardFooter>
         </Card>
+        
+        {/* Terms and Privacy Policy Links */}
+        <div className="mt-6 mb-8 text-center">
+          <p className="text-xs text-slate-400 mb-2">
+            By signing in, you agree to our
+          </p>
+          <div className="flex items-center justify-center gap-2 text-xs text-slate-500">
+            <button
+              onClick={() => navigate('/terms-of-service', { 
+                state: { fromLogin: true, originalRoute: '/login' } 
+              })}
+              className="hover:text-slate-700 transition-colors underline"
+            >
+              Terms of Service
+            </button>
+            <span>|</span>
+            <button
+              onClick={() => navigate('/privacy-policy', { 
+                state: { fromLogin: true, originalRoute: '/login' } 
+              })}
+              className="hover:text-slate-700 transition-colors underline"
+            >
+              Privacy Policy
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   );

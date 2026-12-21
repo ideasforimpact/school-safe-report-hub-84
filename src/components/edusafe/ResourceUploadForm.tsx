@@ -1,13 +1,12 @@
 import React, { useState } from 'react';
-import { FileItem } from '@/types/fileTypes';
-import { ResourceCategory } from '@/types/eduSafeTypes';
+import { ResourceCategory, RESOURCE_CATEGORIES } from '@/types/eduSafeTypes';
 import { useEduSafe } from '@/contexts/edusafe/EduSafeContext';
 import { useAuth } from '@/contexts/auth/AuthContext';
 import { FileText, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Textarea } from '@/components/ui/textarea';
+import { TextareaWithVoice } from '@/components/ui/textarea-with-voice';
 import { formatFileSize } from '@/utils/fileUtils';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
@@ -19,6 +18,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { useNavigate } from 'react-router-dom';
+import { EDUSAFE_DESCRIPTION_MAX_LENGTH, EDUSAFE_TAG_MAX_LENGTH, TITLE_MAX_LENGTH } from '../constants';
 
 interface ResourceUploadFormProps {
   onComplete?: () => void;
@@ -42,6 +42,7 @@ const ResourceUploadForm: React.FC<ResourceUploadFormProps> = ({ onComplete }) =
   const { refreshResources } = useEduSafe();
   const { user } = useAuth();
   const navigate = useNavigate();
+  const titlesFetchedForClientRef = React.useRef<string | null>(null);
 
   // YouTube URL validation function
   const isValidYouTubeUrl = (url: string): boolean => {
@@ -57,25 +58,30 @@ const ResourceUploadForm: React.FC<ResourceUploadFormProps> = ({ onComplete }) =
         return;
       }
 
+      if (titlesFetchedForClientRef.current === user.clientId) {
+        setTitlesLoading(false);
+        return;
+      }
+      titlesFetchedForClientRef.current = user.clientId;
+
       try {
         setTitlesLoading(true);
-        console.log('Fetching existing resource titles for client:', user.clientId);
 
-        const { data: resourcesData, error } = await supabase
-          .from('edusafe_resources')
-          .select('title')
-          .eq('client_id', user.clientId);
+        const { data, error } = await supabase.functions.invoke('edusafe-resource-client', {
+          body: {
+            action: 'fetch_titles',
+            data: { client_id: user.clientId }
+          }
+        });
 
         if (error) {
-          console.error('Error fetching existing resources:', error);
+          console.error('Error fetching existing resource titles:', error);
           return;
         }
 
-        const resourceTitles = resourcesData?.map(resource => resource.title.toLowerCase()) || [];
-        console.log('Existing resource titles:', resourceTitles);
-        setExistingResourceTitles(resourceTitles);
+        setExistingResourceTitles(data?.titles || []);
       } catch (error) {
-        console.error('Error fetching existing resources:', error);
+        console.error('Error fetching existing resource titles:', error);
       } finally {
         setTitlesLoading(false);
       }
@@ -84,15 +90,14 @@ const ResourceUploadForm: React.FC<ResourceUploadFormProps> = ({ onComplete }) =
     fetchExistingTitles();
   }, [user?.clientId]);
   
-  // Function to validate title - only allow letters, numbers, spaces, and basic punctuation
+  // Function to validate title - only allow letters, numbers, spaces, hyphens, and apostrophes
   const validateTitle = (value: string) => {
-    // Allow letters, numbers, spaces, hyphens, and apostrophes
-    const validTitleRegex = /^[a-zA-Z0-9\s\-'()]+$/;
-    
+    const validTitleRegex = /^[a-zA-Z0-9\s\-']+$/;
+
     if (!validTitleRegex.test(value)) {
       return 'Title can only contain letters, numbers, spaces, hyphens, and apostrophes';
     }
-    
+
     return '';
   };
   
@@ -280,13 +285,13 @@ const ResourceUploadForm: React.FC<ResourceUploadFormProps> = ({ onComplete }) =
 
       console.log('Resource uploaded successfully:', data.resource);
       toast.success('Resource uploaded successfully');
-      
-      // Refresh the resources list
-      await refreshResources();
-      
+
       if (onComplete) {
+        // In modal/inline context: refresh the list then notify parent
+        await refreshResources();
         onComplete();
       } else {
+        // Navigating to listing page — its EduSafeProvider will fetch fresh data on mount
         navigate('/edusafe');
       }
     } catch (error) {
@@ -309,14 +314,14 @@ const ResourceUploadForm: React.FC<ResourceUploadFormProps> = ({ onComplete }) =
             value={title}
             onChange={(e) => handleTitleChange(e.target.value)}
             placeholder="Resource title"
-            maxLength={15}
+            maxLength={TITLE_MAX_LENGTH}
             required
           />
           {titleError && (
             <p className="text-xs text-red-500 mt-1">{titleError}</p>
           )}
           <div className="text-xs text-gray-500 text-right">
-            {title.length}/15 characters
+            {title.length}/{TITLE_MAX_LENGTH} characters
           </div>
         </div>
         
@@ -324,17 +329,17 @@ const ResourceUploadForm: React.FC<ResourceUploadFormProps> = ({ onComplete }) =
           <Label htmlFor="description">
             Description <span className="text-red-500">*</span>
           </Label>
-          <Textarea 
+          <TextareaWithVoice 
             id="description"
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             placeholder="Provide a brief description of this resource"
-            maxLength={100}
+            maxLength={EDUSAFE_DESCRIPTION_MAX_LENGTH}
             rows={3}
             required
           />
           <div className="text-xs text-gray-500 text-right">
-            {description.length}/100 characters
+            {description.length}/{EDUSAFE_DESCRIPTION_MAX_LENGTH} characters
           </div>
         </div>
         
@@ -348,12 +353,9 @@ const ResourceUploadForm: React.FC<ResourceUploadFormProps> = ({ onComplete }) =
               <SelectValue placeholder="Select category" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="posters">Posters</SelectItem>
-              <SelectItem value="procedures">Procedures</SelectItem>
-              <SelectItem value="guidelines">Guidelines</SelectItem>
-              <SelectItem value="forms">Forms</SelectItem>
-              <SelectItem value="youtube">YouTube Link</SelectItem>
-              <SelectItem value="other">Other</SelectItem>
+              {RESOURCE_CATEGORIES.map(({ value, label }) => (
+                <SelectItem key={value} value={value}>{label}</SelectItem>
+              ))}
             </SelectContent>
           </Select>
         </div>
@@ -398,6 +400,7 @@ const ResourceUploadForm: React.FC<ResourceUploadFormProps> = ({ onComplete }) =
               onChange={(e) => handleTagInputChange(e.target.value)}
               placeholder="Add tags"
               onKeyDown={handleKeyDown}
+              maxLength={EDUSAFE_TAG_MAX_LENGTH}
             />
             <Button 
               type="button"
@@ -408,7 +411,9 @@ const ResourceUploadForm: React.FC<ResourceUploadFormProps> = ({ onComplete }) =
               Add
             </Button>
           </div>
-          
+          <div className="text-xs text-gray-500 text-right">
+            {tagInput.length}/{EDUSAFE_TAG_MAX_LENGTH} characters
+          </div>
           {tagError && (
             <p className="text-xs text-red-500 mt-1">{tagError}</p>
           )}

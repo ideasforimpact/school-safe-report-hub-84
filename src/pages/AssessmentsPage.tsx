@@ -16,23 +16,32 @@ import AssignmentsList from '@/components/assessments/assignments/AssignmentsLis
 import ResultsAnalytics from '@/components/assessments/results/ResultsAnalytics';
 import { summaryData, assessmentTypes, recentAssessments } from '@/components/assessments/data/mockData';
 import { useAssessmentAccess } from '@/hooks/assessments/useAssessmentAccess';
+import AssessmentsTable from '@/components/assessments/AssessmentsTable';
+import { useIsReadOnlySwitchedContext } from '@/hooks/useIsReadOnlySwitchedContext';
+import Loader from '@/components/common/Loader';
 
 const AssessmentsPage = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const { hasAssessmentAdmin } = useAssessmentAccess();
-  
+  const isReadOnlySwitchedContext = useIsReadOnlySwitchedContext();
+
   const [showCreateTemplate, setShowCreateTemplate] = useState(false);
   const [showCreateAssessment, setShowCreateAssessment] = useState(false);
-  
-  console.log("Current location:", location.pathname);
-  console.log("Has assessment admin access:", hasAssessmentAdmin);
-  
+  const [assessmentStats, setAssessmentStats] = useState({ total: 0, open: 0, draft: 0, submitted: 0, closed: 0 });
+  const [isInitialLoading, setIsInitialLoading] = useState(true);
+  // Gates the header/stats behind a full-page spinner each time the create
+  // form opens, until its own reference-data fetch settles — mirrors the
+  // isInitialLoading gate used for the table view.
+  const [isCreateFormLoading, setIsCreateFormLoading] = useState(true);
+  const showFullPageLoader = showCreateAssessment ? isCreateFormLoading : isInitialLoading;
+
   // Handle assessment creation button click
   const handleCreateAssessment = () => {
     console.log("Create assessment button clicked");
     setShowCreateAssessment(true);
     setShowCreateTemplate(false);
+    setIsCreateFormLoading(true);
   };
 
   // Handle template creation button click (keeping existing functionality)
@@ -70,7 +79,7 @@ const AssessmentsPage = () => {
     } else if (location.pathname.match(/\/templates\/[^/]+$/)) {
       return <TemplateDetail />;
     } else {
-      return <TemplatesList onCreateTemplate={handleCreateTemplate} />;
+      return <TemplatesList onCreateTemplate={isReadOnlySwitchedContext ? undefined : handleCreateTemplate} />;
     }
   };
 
@@ -111,17 +120,39 @@ const AssessmentsPage = () => {
 
   return (
     <Layout>
-      <div className="w-full py-6">
-        {/* Gradient Header Section */}
-        <div className="bg-gradient-to-r from-blue-600 to-blue-800 rounded-lg shadow-lg mb-8 text-white mx-6">
-          <div className="p-8">
-            <AssessmentsHeader onCreateTemplate={handleCreateAssessment} />
-          </div>
+      {showFullPageLoader && (
+        <div className="flex items-center justify-center min-h-[calc(100vh-5rem)]">
+          <Loader text={showCreateAssessment ? "Loading..." : "Loading assessments..."} />
+        </div>
+      )}
+
+      <div className={showFullPageLoader ? 'hidden' : 'w-full py-6'}>
+        {/* Header */}
+        <div className="bg-gradient-to-r from-blue-50 to-transparent p-6 mx-6 mb-8 rounded-xl border border-gray-200">
+          <AssessmentsHeader
+            onCreateAssessment={handleCreateAssessment}
+            canCreateAssessment={!isReadOnlySwitchedContext}
+            totalCount={assessmentStats.total}
+            openCount={assessmentStats.open}
+            draftCount={assessmentStats.draft}
+            submittedCount={assessmentStats.submitted}
+            closedCount={assessmentStats.closed}
+          />
         </div>
 
         {/* Main Content Card */}
-        <div className="bg-white rounded-lg shadow-sm border border-gray-200 mx-6">
-          {renderMainContent()}
+        <div className="bg-white rounded-lg shadow-sm border border-gray-200 mx-6 p-6">
+          {showCreateAssessment ? (
+            <CreateAssessmentForm
+              onCancel={() => setShowCreateAssessment(false)}
+              onInitialLoadChange={setIsCreateFormLoading}
+            />
+          ) : (
+            <AssessmentsTable
+              onDataLoaded={counts => setAssessmentStats({ total: counts.total, open: counts.new, draft: counts.draft, submitted: counts.submitted, closed: counts.completed })}
+              onInitialLoadChange={setIsInitialLoading}
+            />
+          )}
         </div>
       </div>
     </Layout>

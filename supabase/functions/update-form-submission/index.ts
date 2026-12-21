@@ -1,6 +1,7 @@
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.4';
+import { getSupabaseUrl, getSupabaseAnonKey } from '../_shared/env.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -16,8 +17,8 @@ serve(async (req) => {
 
   try {
     const supabaseClient = createClient(
-      Deno.env.get('SUPABASE_URL') ?? '',
-      Deno.env.get('SUPABASE_ANON_KEY') ?? '',
+      getSupabaseUrl(),
+      getSupabaseAnonKey(),
       {
         global: {
           headers: { Authorization: req.headers.get('Authorization')! },
@@ -42,7 +43,15 @@ serve(async (req) => {
 
     console.log(`Updating submission: ${submission_id}`);
 
-    const updateData: any = {
+    interface FormSubmissionUpdateData {
+      updated_at: string;
+      comments?: unknown;
+      status?: unknown;
+      acknowledged_by_name?: unknown;
+      acknowledged_at?: unknown;
+    }
+
+    const updateData: FormSubmissionUpdateData = {
       updated_at: new Date().toISOString()
     };
 

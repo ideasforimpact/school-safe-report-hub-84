@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+import { getSupabaseUrl, getSupabaseAnonKey } from '../_shared/env.ts'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -17,6 +18,7 @@ interface QuestionFile {
 interface AssessmentQuestion {
   id: string;
   text: string;
+  correctAnswer?: string;
   allowComments: boolean;
   allowAttachments: boolean;
   required: boolean;
@@ -32,6 +34,7 @@ interface CreateTemplateRequest {
   clientId: string;
   employeeId: string;
   templateId?: string; // For updates
+  clientTypeId?: string;
 }
 
 // Sanitize filename for storage (from questionFileService)
@@ -73,13 +76,34 @@ async function uploadFileToStorage(
   file: QuestionFile,
   filePath: string
 ): Promise<{ url: string; path: string }> {
+  // Allowed file types: PDF, DOC, DOCX, PNG, JPEG, JPG
+  const ALLOWED_FILE_TYPES = [
+    'application/pdf',
+    'application/msword',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'image/png',
+    'image/jpeg',
+    'image/jpg'
+  ];
+  const ALLOWED_EXTENSIONS = ['.pdf', '.doc', '.docx', '.png', '.jpeg', '.jpg'];
+  const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
+
   // Validate file
   if (file.size === 0) {
     throw new Error(`File ${file.name} is empty`);
   }
 
-  if (file.size > 30 * 1024 * 1024) {
-    throw new Error(`File ${file.name} exceeds 30MB limit`);
+  // Validate file size (10MB limit)
+  if (file.size > MAX_FILE_SIZE) {
+    throw new Error(`File ${file.name} exceeds the 10MB size limit. Maximum file size is 10MB.`);
+  }
+
+  // Validate file type
+  const isValidType = ALLOWED_FILE_TYPES.includes(file.type) || 
+    ALLOWED_EXTENSIONS.some(ext => file.name.toLowerCase().endsWith(ext));
+  
+  if (!isValidType) {
+    throw new Error(`File ${file.name} has an invalid format. Allowed formats: PDF, DOC, DOCX, PNG, JPEG, JPG.`);
   }
 
   // Convert base64 to Uint8Array
@@ -127,8 +151,8 @@ serve(async (req) => {
   try {
     // Create Supabase client
     const supabaseClient = createClient(
-      Deno.env.get('SUPABASE_URL') ?? '',
-      Deno.env.get('SUPABASE_ANON_KEY') ?? '',
+      getSupabaseUrl(),
+      getSupabaseAnonKey(),
       {
         global: {
           headers: { Authorization: req.headers.get('Authorization')! },
@@ -137,7 +161,7 @@ serve(async (req) => {
     )
 
     // Parse request body
-    const { title, description, type, isActive, questions, clientId, employeeId, templateId }: CreateTemplateRequest = await req.json()
+    const { title, description, type, isActive, questions, clientId, employeeId, templateId, clientTypeId }: CreateTemplateRequest = await req.json()
 
     const isUpdate = !!templateId;
     console.log(`${isUpdate ? 'Updating' : 'Creating'} template with files:`, { 
@@ -158,20 +182,50 @@ serve(async (req) => {
       )
     }
 
+    // Check for duplicate template title within this client
+    const { data: existingTitleMatches, error: duplicateCheckError } = await supabaseClient
+      .from('assessment_templates')
+      .select('id')
+      .eq('client_id', clientId)
+      .ilike('title', title.trim())
+
+    if (duplicateCheckError) {
+      console.error('Duplicate title check error:', duplicateCheckError);
+      return new Response(
+        JSON.stringify({ error: `Failed to validate template title: ${duplicateCheckError.message}` }),
+        {
+          status: 500,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+        }
+      )
+    }
+
+    const isDuplicateTitle = (existingTitleMatches ?? []).some((t: { id: string }) => t.id !== templateId);
+    if (isDuplicateTitle) {
+      return new Response(
+        JSON.stringify({ error: 'A template with this name already exists' }),
+        {
+          status: 400,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' }
+        }
+      )
+    }
+
     // Get category_id from template_categories table based on type
     const { data: categoryData, error: categoryError } = await supabaseClient
       .from('template_categories')
       .select('id')
       .eq('name', type)
+      .is('client_type_id', null)
       .single();
 
     if (categoryError) {
       console.error('Category lookup error:', categoryError);
       return new Response(
         JSON.stringify({ error: `Template category '${type}' not found` }),
-        { 
-          status: 400, 
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
+        {
+          status: 400,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' }
         }
       )
     }
@@ -237,6 +291,7 @@ serve(async (req) => {
       const processedQuestion: AssessmentQuestion = {
         id: question.id,
         text: question.text,
+        correctAnswer: question.correctAnswer ?? 'yes',
         allowComments: question.allowComments,
         allowAttachments: question.allowAttachments,
         required: question.required,
@@ -413,10 +468,11 @@ serve(async (req) => {
           title,
           description,
           category_id: categoryId,
-          is_active: true,
+          is_active: isActive,
           questions: processedQuestions,
           created_by: employeeId,
-          client_id: clientId
+          client_id: clientId,
+          client_type_id: clientTypeId || null
         })
         .select()
 

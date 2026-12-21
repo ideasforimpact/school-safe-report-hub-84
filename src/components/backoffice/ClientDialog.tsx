@@ -16,6 +16,7 @@ import { useStepValidation } from '@/hooks/useStepValidation';
 import { OAuthProviderName } from '@/utils/authProviders';
 import { ClientFormData } from '@/hooks/useClientManagement';
 import { Loader2, ChevronLeft, ChevronRight } from 'lucide-react';
+import { IPAddress } from './tabs/IPList';
 
 interface ClientDialogProps {
   isOpen: boolean;
@@ -161,10 +162,34 @@ const ClientDialog: React.FC<ClientDialogProps> = ({
     });
   };
 
+  const addIP = (ip: IPAddress) => {
+    setFormData(prevFormData => ({
+      ...prevFormData,
+      whitelistedIPs: [...(prevFormData.whitelistedIPs || []), ip]
+    }));
+  };
+
+  const removeIP = (ip: string) => {
+    setFormData(prevFormData => ({
+      ...prevFormData,
+      whitelistedIPs: (prevFormData.whitelistedIPs || []).filter(ipAddr => ipAddr.ip !== ip)
+    }));
+  };
+
+  const updateIP = (oldIp: string, newIp: IPAddress) => {
+    setFormData(prevFormData => ({
+      ...prevFormData,
+      whitelistedIPs: (prevFormData.whitelistedIPs || []).map(ipAddr => 
+        ipAddr.ip === oldIp ? newIp : ipAddr
+      )
+    }));
+  };
+
   const safeFormData = {
     ...formData,
     allowedDomains: formData.allowedDomains || [],
-    superAdminAllowedDomains: formData.superAdminAllowedDomains || []
+    superAdminAllowedDomains: formData.superAdminAllowedDomains || [],
+    whitelistedIPs: formData.whitelistedIPs || []
   };
 
   const isProcessing = isSubmitting || isLoading || modulesLoading;
@@ -184,11 +209,12 @@ const ClientDialog: React.FC<ClientDialogProps> = ({
     switch (currentStep) {
       case 0:
         return (
-          <BasicInfoTab 
-            formData={safeFormData} 
-            setFormData={setFormData} 
+          <BasicInfoTab
+            formData={safeFormData}
+            setFormData={setFormData}
             handleLogoUpload={() => {}}
             showErrors={attemptedSteps.has(0)}
+            isEdit={isEdit}
           />
         );
       case 1:
@@ -202,14 +228,18 @@ const ClientDialog: React.FC<ClientDialogProps> = ({
         );
       case 2:
         return (
-          <AuthTab 
+          <AuthTab
             formData={safeFormData}
             onAddDomain={addDomain}
             onRemoveDomain={removeDomain}
             onAddSuperAdminDomain={addSuperAdminDomain}
             onRemoveSuperAdminDomain={removeSuperAdminDomain}
             onProviderChange={handleAuthProviderChange}
+            onAddIP={addIP}
+            onRemoveIP={removeIP}
+            onUpdateIP={updateIP}
             showErrors={attemptedSteps.has(2)}
+            isEdit={isEdit}
           />
         );
       default:

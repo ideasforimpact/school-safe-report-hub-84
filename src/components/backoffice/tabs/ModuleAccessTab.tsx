@@ -8,6 +8,7 @@ import { Loader2, Check } from 'lucide-react';
 import { Badge } from "@/components/ui/badge";
 import { cn } from '@/lib/utils';
 import { updateEmployeeModulePermissions, forceRefreshEmployeeModules } from '@/services/employee/employeeModuleService';
+import Loader from '@/components/common/Loader';
 
 interface Module {
   id: string;
@@ -22,7 +23,7 @@ interface ModuleAccess {
   module_id: string;
   is_admin: boolean;
   is_enabled: boolean;
-  level?: Record<string, any>;
+  level?: Record<string, unknown>;
 }
 
 export interface ModuleInfo {
@@ -42,10 +43,10 @@ interface ModuleAccessTabProps {
 }
 
 // Debounce utility function
-const useDebounce = (callback: Function, delay: number) => {
+const useDebounce = <T extends (...args: unknown[]) => unknown>(callback: T, delay: number) => {
   const timeoutRef = useRef<NodeJS.Timeout>();
-  
-  return useCallback((...args: any[]) => {
+
+  return useCallback((...args: Parameters<T>) => {
     if (timeoutRef.current) {
       clearTimeout(timeoutRef.current);
     }
@@ -144,7 +145,9 @@ const ModuleAccessTab = ({ formData, onModuleInfoChange, isEdit = false, preload
       initialModuleAccess = availableModules.map(module => {
         const moduleInfo = moduleInfoMap.get(module.id);
         const isEnabled = !!moduleInfo;
-        const isAdmin = moduleInfo ? moduleInfo.is_admin : false;
+        // If module is enabled, it should have admin access by default
+        // This ensures newly created modules get admin access when enabled
+        const isAdmin = isEnabled ? true : false;
         
         return {
           name: module.name,
@@ -199,10 +202,12 @@ const ModuleAccessTab = ({ formData, onModuleInfoChange, isEdit = false, preload
   useEffect(() => {
     console.log("Mount effect - fetching modules");
     mountedRef.current = true;
+    initializedRef.current = false; // Reset initialization when component mounts
     fetchModules();
     return () => {
       mountedRef.current = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Effect to initialize state when modules are available
@@ -221,7 +226,7 @@ const ModuleAccessTab = ({ formData, onModuleInfoChange, isEdit = false, preload
       console.log("Syncing state changes to parent:", currentModuleInfoArray);
       debouncedUpdate(currentModuleInfoArray);
     }
-  }, [currentModuleInfoArray, debouncedUpdate]);
+  }, [currentModuleInfoArray, debouncedUpdate, moduleAccessState.length]);
 
   // Handle module checkbox changes
   const handleModuleCheckboxChange = useCallback((moduleId: string, checked: boolean) => {
@@ -234,7 +239,9 @@ const ModuleAccessTab = ({ formData, onModuleInfoChange, isEdit = false, preload
           ? { 
               ...m, 
               is_enabled: checked,
-              level: { ...m.level, isEnabled: checked }
+              // When enabling a module, automatically grant admin access
+              is_admin: checked ? true : m.is_admin,
+              level: { isAdmin: checked ? true : m.is_admin, isEnabled: checked }
             } 
           : m
       )
@@ -249,17 +256,16 @@ const ModuleAccessTab = ({ formData, onModuleInfoChange, isEdit = false, preload
     initialized: initializedRef.current
   });
 
+  const visibleModules = modules.filter((module) => module.name?.toLowerCase() !== 'cpd');
+
   return (
     <div className="space-y-4">
       <div className="space-y-2">
         <label className="font-medium text-lg">Module Access</label>
-        
+
         {loading ? (
-          <div className="flex items-center justify-center h-40">
-            <Loader2 className="w-6 h-6 text-primary animate-spin mr-2" />
-            <p className="text-muted-foreground">Loading modules...</p>
-          </div>
-        ) : modules.length === 0 ? (
+          <Loader text="Loading modules..." />
+        ) : visibleModules.length === 0 ? (
           <div className="flex items-center justify-center h-40">
             <p className="text-muted-foreground">No modules available</p>
           </div>
@@ -274,7 +280,7 @@ const ModuleAccessTab = ({ formData, onModuleInfoChange, isEdit = false, preload
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {modules.map((module) => {
+                {visibleModules.map((module) => {
                   const moduleAccess = moduleAccessState.find(m => m.module_id === module.id);
                   const moduleEnabled = moduleAccess?.is_enabled || false;
                   const isAdminEnabled = moduleAccess?.is_admin || false;
@@ -303,14 +309,15 @@ const ModuleAccessTab = ({ formData, onModuleInfoChange, isEdit = false, preload
                         <Badge
                           variant={isAdminEnabled ? "default" : "outline"}
                           className={cn(
-                            "relative pr-7 transition-all duration-200 cursor-not-allowed opacity-60",
-                            isAdminEnabled 
-                              ? "bg-green-500 text-white" 
-                              : "text-muted-foreground"
+                            "relative pr-7 transition-all duration-200",
+                            !moduleEnabled && "opacity-60 cursor-not-allowed",
+                            moduleEnabled && isAdminEnabled && "bg-green-500 text-white",
+                            moduleEnabled && !isAdminEnabled && "text-muted-foreground",
+                            !moduleEnabled && "text-muted-foreground"
                           )}
                         >
                           Admin
-                          {isAdminEnabled && (
+                          {isAdminEnabled && moduleEnabled && (
                             <span className="absolute right-1.5 top-1/2 -translate-y-1/2">
                               <Check className="h-3 w-3" />
                             </span>

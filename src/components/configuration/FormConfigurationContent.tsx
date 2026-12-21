@@ -24,6 +24,9 @@ import { toast } from '@/hooks/use-toast';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { supabase } from '@/integrations/supabase/client';
+import { formatDate } from '@/lib/Dateformat';
+import Loader from '../common/Loader';
+import { useIsReadOnlySwitchedContext } from '@/hooks/useIsReadOnlySwitchedContext';
 
 interface FormField {
   id: string;
@@ -57,6 +60,7 @@ const FormConfigurationContent = () => {
   const isBackoffice = location.pathname.startsWith('/backoffice');
   const { forms, loading, saveForm, updateForm, deleteForm, toggleFormActive, refetch } = useCustomForms();
   const { getClientId, getEmployeeId } = useEmployeeAccess();
+  const isReadOnlySwitchedContext = useIsReadOnlySwitchedContext();
   
   const [showBuilder, setShowBuilder] = useState(false);
   const [editingForm, setEditingForm] = useState<CustomForm | null>(null);
@@ -104,6 +108,18 @@ const FormConfigurationContent = () => {
     };
     img.src = url;
   };
+
+  // Active filter count
+  const activeFilterCount = [
+    search,
+    statusFilter !== 'all' ? statusFilter : '',
+    formTypeFilter !== 'all' ? formTypeFilter : ''
+  ].filter(value => {
+    if (!value) return false;
+    if (typeof value === 'string') return value.trim() !== '';
+    return true;
+  }).length;
+
 
   const filteredForms = React.useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -165,7 +181,7 @@ const FormConfigurationContent = () => {
     }
   };
 
-  const handleSaveForm = async (formData: any) => {
+  const handleSaveForm = async (formData: Record<string, unknown>) => {
     try {
       const clientId = getClientId();
       const employeeId = getEmployeeId();
@@ -187,8 +203,8 @@ const FormConfigurationContent = () => {
           .select('logo')
           .eq('id', clientId)
           .maybeSingle();
-        clientLogo = (clientRow as any)?.logo || null;
-      } catch {}
+        clientLogo = (clientRow as { logo?: string | null } | null)?.logo || null;
+      } catch { /* ignore */ }
 
       if (editingForm) {
         // Update existing form - ensure client_id and client_logo are included
@@ -196,8 +212,8 @@ const FormConfigurationContent = () => {
           ...formData,
           client_id: clientId,
           client_logo: formData.client_logo ?? clientLogo,
-        } as any;
-        await updateForm(editingForm.id, updateData);
+        };
+        await updateForm(editingForm.id, updateData as Parameters<typeof updateForm>[1]);
         toast({
           title: "Success",
           description: "Form updated successfully"
@@ -209,8 +225,8 @@ const FormConfigurationContent = () => {
           client_id: clientId,
           created_by: employeeId,
           client_logo: formData.client_logo ?? clientLogo,
-        } as any;
-        await saveForm(newFormData);
+        };
+        await saveForm(newFormData as Parameters<typeof saveForm>[0]);
         toast({
           title: "Success", 
           description: "Form created successfully"
@@ -304,18 +320,6 @@ const FormConfigurationContent = () => {
     );
   }
 
-  if (loading) {
-    return (
-      <Card>
-        <CardContent className="flex items-center justify-center py-12">
-          <div className="text-center">
-            <p className="text-gray-500">Loading forms...</p>
-          </div>
-        </CardContent>
-      </Card>
-    );
-  }
-
   return (
     <div className="space-y-6 relative">
       {/* Loading Overlay */}
@@ -327,63 +331,65 @@ const FormConfigurationContent = () => {
           </div>
         </div>
       )}
-      
-      {forms.length === 0 ? (
-        <Card>
-          <CardContent className="flex flex-col items-center justify-center py-12">
-            <div className="text-center">
+
+      <Card>
+        <CardContent className="p-4 space-y-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative w-72">
+              <Input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search forms..."
+                className="w-full border rounded px-3 py-2 text-sm"
+                disabled={isPageLoading}
+              />
+            </div>
+            <div>
+              <Select onValueChange={(value) => setStatusFilter(value as 'all' | 'active' | 'inactive')} defaultValue="all">
+                <SelectTrigger className="w-[180px]" disabled={isPageLoading}>
+                  <SelectValue placeholder="Filter by status" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All status</SelectItem>
+                  <SelectItem value="active">Active</SelectItem>
+                  <SelectItem value="inactive">Inactive</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            {/* Form type filter hidden */}
+            {(search || statusFilter !== 'all' || formTypeFilter !== 'all') && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => { setSearch(''); setStatusFilter('all'); setFormTypeFilter('all'); }}
+                className="text-sm"
+                disabled={isPageLoading}
+              >
+                <X className="h-4 w-4" />
+                Clear Filters ({activeFilterCount})
+              </Button>
+            )}
+          </div>
+
+          {loading ? (
+            <div className="flex items-center justify-center py-20">
+              <Loader text="Loading forms..." />
+            </div>
+          ) : forms.length === 0 ? (
+            <div className="flex flex-col items-center justify-center py-12 text-center">
               <h3 className="text-lg font-medium mb-2">
                 {isBackoffice ? 'No forms created yet' : 'No forms available'}
               </h3>
               <p className="text-gray-500 mb-6">
-                {isBackoffice 
+                {isBackoffice
                   ? 'Create your first custom form to start collecting data'
                   : 'There are no forms configured for your organisation yet.'}
               </p>
-              {isBackoffice && (
+              {isBackoffice && !isReadOnlySwitchedContext && (
                 <Button onClick={handleCreateForm} disabled={isPageLoading}>Create Form</Button>
               )}
             </div>
-          </CardContent>
-        </Card>
-      ) : (
-        <Card>
-          <CardContent className="p-4 space-y-4">
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="relative w-72">
-                <Input
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search forms..."
-                  className="w-full border rounded px-3 py-2 text-sm"
-                  disabled={isPageLoading}
-                />
-              </div>
-              <div>
-                <Select onValueChange={(value) => setStatusFilter(value as any)} defaultValue="all">
-                  <SelectTrigger className="w-[180px]" disabled={isPageLoading}>
-                    <SelectValue placeholder="Filter by status" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="all">All status</SelectItem>
-                    <SelectItem value="active">Active</SelectItem>
-                    <SelectItem value="inactive">Inactive</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-              {/* Form type filter hidden */}
-              {(search || statusFilter !== 'all' || formTypeFilter !== 'all') && (
-                <Button
-                  variant="outline"
-                  size="icon"
-                  onClick={() => { setSearch(''); setStatusFilter('all'); setFormTypeFilter('all'); }}
-                  className="text-sm text-blue-600"
-                  disabled={isPageLoading}
-                >
-                  <X className="h-4 w-4" />
-                </Button>
-              )}
-            </div>
+          ) : (
             <div className="p-0">
             <Table>
               <TableHeader>
@@ -414,7 +420,11 @@ const FormConfigurationContent = () => {
                             <Badge className="bg-red-100 text-red-800 hover:bg-red-200">Inactive</Badge>
                           )}
                     </TableCell>
-                    <TableCell>{new Date(form.created_at).toLocaleDateString()}</TableCell>
+
+                    <TableCell>
+                      {formatDate(form.created_at)}
+                    </TableCell>
+
                     <TableCell className="text-right">
                       <div className="flex justify-end gap-2">
                             {form.is_active && (
@@ -448,19 +458,21 @@ const FormConfigurationContent = () => {
                               </>
                             )}
                             {/* Activate/Deactivate */}
-                        <Button
-                          variant="outline"
-                              size="icon"
-                              onClick={() => requestToggle(form)}
-                              title={form.is_active ? 'Deactivate' : 'Activate'}
-                              disabled={isPageLoading}
-                        >
-                          {form.is_active ? (
-                                <ToggleLeft className="h-4 w-4 text-red-600" />
-                          ) : (
-                                <ToggleRight className="h-4 w-4 text-green-600" />
-                          )}
-                        </Button>
+                            {!isReadOnlySwitchedContext && (
+                              <Button
+                                variant="outline"
+                                size="icon"
+                                onClick={() => requestToggle(form)}
+                                title={form.is_active ? 'Deactivate' : 'Activate'}
+                                disabled={isPageLoading}
+                              >
+                                {form.is_active ? (
+                                  <ToggleLeft className="h-4 w-4 text-red-600" />
+                                ) : (
+                                  <ToggleRight className="h-4 w-4 text-green-600" />
+                                )}
+                              </Button>
+                            )}
                       </div>
                     </TableCell>
                   </TableRow>
@@ -469,9 +481,9 @@ const FormConfigurationContent = () => {
               </TableBody>
             </Table>
             </div>
-          </CardContent>
-        </Card>
-      )}
+          )}
+        </CardContent>
+      </Card>
 
       <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
         <AlertDialogContent>
@@ -491,7 +503,7 @@ const FormConfigurationContent = () => {
       </AlertDialog>
 
       {/* Confirm Activate/Deactivate */}
-      <AlertDialog open={confirmToggleOpen} onOpenChange={setConfirmToggleOpen}>
+      <AlertDialog open={confirmToggleOpen && !isReadOnlySwitchedContext} onOpenChange={setConfirmToggleOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{toggleTarget?.is_active ? 'Deactivate form?' : 'Activate form?'}</AlertDialogTitle>

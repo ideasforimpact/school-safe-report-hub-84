@@ -1,5 +1,5 @@
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { 
@@ -26,10 +26,12 @@ import { Plus, Pencil, Trash2, Loader2 } from 'lucide-react';
 import { CategoryItem, SubcategoryItem } from '@/services/incident/categoryService';
 import { EditDialog } from './EditDialog';
 import { useAuth } from '@/contexts/auth/useAuth';
+import Loader from '../common/Loader';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 
-// Validation function for subcategory names (no special characters, max 25 chars)
+// Validation: allow any characters, up to 50 characters
 const isValidSubcategoryName = (name: string) => {
-  const subcategoryNameRegex = /^[a-zA-Z0-9\s]{1,25}$/;
+  const subcategoryNameRegex = /^.{1,50}$/;
   return subcategoryNameRegex.test(name);
 };
 
@@ -39,6 +41,7 @@ interface SubcategoryTabProps {
   addSubcategory: (categoryId: string, name: string) => void;
   updateSubcategory: (categoryId: string, id: string, name: string) => void;
   deleteSubcategory: (categoryId: string, id: string) => void;
+  canCreate?: boolean;
 }
 
 export const SubcategoryTab = ({
@@ -46,7 +49,8 @@ export const SubcategoryTab = ({
   subcategoryMappings,
   addSubcategory,
   updateSubcategory,
-  deleteSubcategory
+  deleteSubcategory,
+  canCreate = true,
 }: SubcategoryTabProps) => {
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('');
   const [newSubcategoryName, setNewSubcategoryName] = useState('');
@@ -76,7 +80,7 @@ export const SubcategoryTab = ({
     }
 
     if (!isValidSubcategoryName(newSubcategoryName.trim())) {
-      setError("Subcategory name must be alphanumeric with spaces only, maximum 25 characters");
+      setError("Subcategory name must be 1–50 characters");
       return;
     }
     
@@ -86,9 +90,9 @@ export const SubcategoryTab = ({
       // Client ID check is now handled in the hook and service
       await addSubcategory(selectedCategoryId, newSubcategoryName.trim());
       setNewSubcategoryName('');
-    } catch (error: any) {
+    } catch (error) {
       console.error('Error in handleAddSubcategory:', error);
-      setError(error.message || 'Failed to add subcategory');
+      setError(error instanceof Error ? error.message : 'Failed to add subcategory');
     } finally {
       setIsAdding(false);
     }
@@ -112,9 +116,9 @@ export const SubcategoryTab = ({
         await deleteSubcategory(selectedCategoryId, subcategoryToDelete.id);
         setDeleteDialogOpen(false);
         setSubcategoryToDelete(null);
-      } catch (error: any) {
+      } catch (error) {
         console.error('Error in handleConfirmDelete:', error);
-        setDeleteError(error.message || 'Failed to delete subcategory');
+        setDeleteError(error instanceof Error ? error.message : 'Failed to delete subcategory');
         // Don't close the dialog on error - let user see the error message
       } finally {
         setIsDeleting(false);
@@ -130,6 +134,7 @@ export const SubcategoryTab = ({
       name: subcategory.name,
       categoryId: selectedCategoryId
     });
+    setError(null); // Clear any stale error (e.g. from a failed add) before opening
     setIsEditDialogOpen(true);
   };
 
@@ -150,9 +155,9 @@ export const SubcategoryTab = ({
           updatedName.trim()
         );
         handleEditClose();
-      } catch (error: any) {
+      } catch (error) {
         console.error('Error in handleEditSave:', error);
-        setError(error.message || 'Failed to update subcategory');
+        setError(error instanceof Error ? error.message : 'Failed to update subcategory');
       } finally {
         setIsUpdating(false);
       }
@@ -172,6 +177,7 @@ export const SubcategoryTab = ({
   
   // Find currently selected category name
   const selectedCategory = categories.find(c => c.id === selectedCategoryId);
+
   
   return (
     <Card>
@@ -199,18 +205,18 @@ export const SubcategoryTab = ({
             </Select>
           </div>
           
-          {selectedCategoryId && (
+          {selectedCategoryId && canCreate && (
             <form className="flex gap-4 mt-4" onSubmit={handleAddSubcategory}>
               <div className="flex-1">
                 <Input
                   placeholder={`Add subcategory for ${selectedCategory?.name || 'selected category'}`}
                   value={newSubcategoryName}
                   onChange={(e) => setNewSubcategoryName(e.target.value)}
-                  maxLength={25}
+                  maxLength={50}
                   className={newSubcategoryName && !isValidSubcategoryName(newSubcategoryName) ? 'border-red-500' : ''}
                 />
                 {newSubcategoryName && !isValidSubcategoryName(newSubcategoryName) && (
-                  <p className="text-xs text-red-500 mt-1">Subcategory name must be alphanumeric with spaces only, maximum 25 characters</p>
+                  <p className="text-xs text-red-500 mt-1">Subcategory name must be 1–50 characters</p>
                 )}
               </div>
               <Button type="submit" disabled={isAdding}>
@@ -241,11 +247,8 @@ export const SubcategoryTab = ({
             <TableBody>
               {isRefreshing ? (
                 <TableRow>
-                  <TableCell colSpan={2} className="text-center py-4">
-                    <div className="flex items-center justify-center space-x-2">
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                      <span className="text-gray-500">Refreshing data...</span>
-                    </div>
+                  <TableCell colSpan={2} className="text-center py-4">                    
+                    <Loader text="Refreshing data..." />                    
                   </TableCell>
                 </TableRow>
               ) : currentSubcategories.length === 0 ? (
@@ -259,6 +262,7 @@ export const SubcategoryTab = ({
                   <TableRow key={subcategory.id}>
                     <TableCell>{subcategory.name}</TableCell>
                     <TableCell>
+                      {canCreate && (
                       <div className="flex gap-2">
                         <Button 
                           variant="ghost" 
@@ -269,16 +273,46 @@ export const SubcategoryTab = ({
                           <Pencil className="h-4 w-4" />
                         </Button>
                         
-                        <Button 
-                          variant="ghost" 
-                          size="icon"
-                          onClick={() => handleDeleteClick(subcategory)}
-                          className="text-red-600 hover:text-red-700 hover:bg-red-50"
-                          disabled={isRefreshing}
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </Button>
+                        {subcategory.is_used_by_incident ? (
+                          <TooltipProvider>
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <span className="inline-flex">
+                                  <Button
+                                    variant="ghost"
+                                    size="icon"
+                                    disabled
+                                    aria-disabled="true"
+                                    onClick={(e) => {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                    }}
+                                    className="text-red-400 hover:text-red-400 hover:bg-transparent cursor-not-allowed opacity-60"
+                                  >
+                                    <Trash2 className="h-4 w-4" />
+                                  </Button>
+                                </span>
+                              </TooltipTrigger>
+                              <TooltipContent side="left" align="center" sideOffset={8} className="max-w-xs whitespace-normal text-left">
+                                <p className="text-xs leading-snug text-left">
+                                  This subcategory is linked to one or more incidents and cannot be deleted
+                                </p>
+                              </TooltipContent>
+                            </Tooltip>
+                          </TooltipProvider>
+                        ) : (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            onClick={() => handleDeleteClick(subcategory)}
+                            className="text-red-600 hover:text-red-700 hover:bg-red-50"
+                            disabled={isRefreshing}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                        )}
                       </div>
+                      )}
                     </TableCell>
                   </TableRow>
                 ))
@@ -294,7 +328,7 @@ export const SubcategoryTab = ({
         )}
 
         {/* Delete Confirmation Dialog */}
-        <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
+        <AlertDialog open={deleteDialogOpen && canCreate} onOpenChange={setDeleteDialogOpen}>
           <AlertDialogContent>
             <AlertDialogHeader>
               <AlertDialogTitle>Delete Subcategory</AlertDialogTitle>
@@ -345,7 +379,7 @@ export const SubcategoryTab = ({
         </AlertDialog>
 
         {/* Edit Dialog */}
-        {editingSubcategory && (
+        {editingSubcategory && canCreate && (
           <EditDialog
             title="Edit Subcategory"
             description="Update the subcategory name below"
@@ -363,12 +397,12 @@ export const SubcategoryTab = ({
             }}
             onSave={handleEditSave}
             onClose={handleEditClose}
-            maxLength={25}
+            maxLength={50}
             isRequired={true}
             error={error}
             isLoading={isUpdating}
             validationFunction={isValidSubcategoryName}
-            validationMessage="Subcategory name must be alphanumeric with spaces only, maximum 25 characters"
+            validationMessage="Subcategory name must be 1–50 characters"
           />
         )}
       </CardContent>

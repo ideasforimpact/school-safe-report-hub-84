@@ -1,20 +1,21 @@
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { priorityService, PriorityItem } from '@/services/incident/priorityService';
+import { useAuth } from '@/contexts/auth/useAuth';
 
-export function usePriorities() {
+export function usePriorities(clientTypeId?: string) {
   const [priorities, setPriorities] = useState<PriorityItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const fetchPriorities = async () => {
+  const { employeeData, user } = useAuth();
+  const clientId = employeeData?.clientId || user?.clientId;
+
+  const fetchPriorities = useCallback(async () => {
     try {
       setLoading(true);
       setError(null);
-      
-      // RLS handles client filtering automatically - no need for manual client checks
-      const data = await priorityService.getPriorities(false); // Fetch all priorities (active and inactive)
-      
+      const data = await priorityService.getPriorities(false, clientTypeId, clientId);
       // Sort active priorities to the top
       const sortedPriorities = (data || []).sort((a, b) => {
         // Active items first
@@ -23,20 +24,20 @@ export function usePriorities() {
         // Then sort by weight (higher weight first)
         return (b.weight || 0) - (a.weight || 0);
       });
-      
+
       setPriorities(sortedPriorities);
-    } catch (err: any) {
+    } catch (err) {
       console.error("Error fetching priorities:", err);
-      setError(err.message);
+      setError(err instanceof Error ? err.message : String(err));
       setPriorities([]);
     } finally {
       setLoading(false);
     }
-  };
+  }, [clientTypeId, clientId]);
 
   useEffect(() => {
     fetchPriorities();
-  }, []);
+  }, [fetchPriorities]);
 
   return { priorities, loading, error, refetch: fetchPriorities };
 }
@@ -47,30 +48,29 @@ export function useActivePriorities() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const fetchPriorities = async () => {
+  const { employeeData, user } = useAuth();
+  const clientTypeId = employeeData?.clientType?.id ?? user?.clientType?.id ?? undefined;
+  const clientId = employeeData?.clientId || user?.clientId;
+
+  const fetchPriorities = useCallback(async () => {
     try {
       setLoading(true);
       setError(null);
-      
-      // RLS handles client filtering automatically - no need for manual client checks
-      const data = await priorityService.getPriorities(true); // Only active priorities
-      
-      // Sort by weight (higher weight first) for active priorities
+      const data = await priorityService.getPriorities(true, clientTypeId, clientId);
       const sortedPriorities = (data || []).sort((a, b) => (b.weight || 0) - (a.weight || 0));
-      
       setPriorities(sortedPriorities);
-    } catch (err: any) {
+    } catch (err) {
       console.error("Error fetching active priorities:", err);
-      setError(err.message);
+      setError(err instanceof Error ? err.message : String(err));
       setPriorities([]);
     } finally {
       setLoading(false);
     }
-  };
+  }, [clientTypeId, clientId]);
 
   useEffect(() => {
     fetchPriorities();
-  }, []);
+  }, [fetchPriorities]);
 
   return { priorities, loading, error, refetch: fetchPriorities };
 }

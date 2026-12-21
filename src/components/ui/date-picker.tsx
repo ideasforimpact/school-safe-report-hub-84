@@ -17,15 +17,31 @@ export interface DatePickerProps {
   date: Date | undefined;
   onChange: (date: Date | undefined) => void;
   className?: string;
+  maxDate?: Date;
   placeholderText?: string;
+  disableFuture?: boolean;
+  disabledDates?: (date: Date) => boolean
 }
 
 export function DatePicker({
   date,
   onChange,
   className,
-  placeholderText = "Select date of joining"
+  placeholderText = "Select date of joining",
+  disabledDates,
+  disableFuture,
 }: DatePickerProps) {
+
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+
+  // Combine custom disabled dates + future disable
+  const combinedDisabled = (d: Date) => {
+    if (disableFuture && d > today) return true;
+    if (disabledDates && disabledDates(d)) return true;
+    return false;
+  };
+
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -41,11 +57,13 @@ export function DatePicker({
           {date ? format(date, "PPP") : <span>{placeholderText}</span>}
         </Button>
       </PopoverTrigger>
+
       <PopoverContent className="w-auto p-0" align="start">
         <Calendar
           mode="single"
           selected={date}
           onSelect={onChange}
+          disabled={combinedDisabled}  
           initialFocus
           className={cn("p-3 pointer-events-auto")}
         />
@@ -58,16 +76,22 @@ export interface DatePickerWithRangeProps {
   date: DateRange | undefined;
   onChange: (date: DateRange | undefined) => void;
   className?: string;
+  /** Controlled open state for the popover — omit to let it manage its own
+   * (the default, unchanged behavior for existing callers). */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }
 
 export function DatePickerWithRange({
   date,
   onChange,
   className,
+  open,
+  onOpenChange,
 }: DatePickerWithRangeProps) {
   return (
     <div className={cn("grid gap-2", className)}>
-      <Popover>
+      <Popover open={open} onOpenChange={onOpenChange}>
         <PopoverTrigger asChild>
           <Button
             variant={"outline"}
@@ -87,7 +111,7 @@ export function DatePickerWithRange({
                 format(date.from, "LLL dd, y")
               )
             ) : (
-              <span>Select date range for analytics</span>
+              <span>Select date range</span>
             )}
           </Button>
         </PopoverTrigger>

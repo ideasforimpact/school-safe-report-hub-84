@@ -1,9 +1,9 @@
-import React, { createContext, useContext, useState, ReactNode, useEffect } from 'react';
+import React, { createContext, useContext, useState, ReactNode, useEffect, useCallback } from 'react';
 import { OAuthProviderName } from '@/utils/authProviders';
 import { ModulePermissions } from '@/contexts/auth/types';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
-import { mapDbClientToClient, prepareClientForDb } from '@/types/clientTypes';
+import { mapDbClientToClient, prepareClientForDb, ClientRecord, ClientModuleRecord } from '@/types/clientTypes';
 import { useEmployeeStore } from '@/store/EmployeeContext';
 import { getCurrentUser, getIsAuthenticated, getIsBackofficeUser } from '@/store/authSelectors';
 import { useLocation } from 'react-router-dom';
@@ -23,11 +23,18 @@ export interface Client {
   clientTypeId?: string;
   moduleAccess?: Partial<ModulePermissions>;
   allowedDomains?: string[];
-  superAdminAllowedDomains?: string[]; 
+  superAdminAllowedDomains?: string[];
   superAdminEmail?: string;
+  secondarySuperAdminEmails?: string[];
   authProviders?: {
     [key in OAuthProviderName]?: boolean;
   };
+  /** false = incident AI "Recommended Actions" off; undefined defaults to on */
+  incidentRecommendedActionsEnabled?: boolean;
+  /** True if this client has any incidents at all; locks Client Type in Edit */
+  hasIncidents?: boolean;
+  isHeadOffice?: boolean;
+  mappedClientIds?: string[];
 }
 
 // Define ModuleInfo interface for consistent type handling
@@ -67,7 +74,7 @@ export const ClientProvider: React.FC<{ children: ReactNode }> = ({ children }) 
   const isBackofficeMode = location.pathname.startsWith('/backoffice');
 
   // Extracted fetchClients function - now simplified since context is only used when appropriate
-  const fetchClients = async () => {
+  const fetchClients = useCallback(async () => {
     setLoading(true);
     try {
       console.log('ClientProvider: Fetching clients data...');
@@ -84,9 +91,11 @@ export const ClientProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         }
 
         if (response?.data) {
-          const mappedClients = response.data.map((dbClient: any) => ({
+          const mappedClients = (response.data as ClientRecord[]).map((dbClient) => ({
             ...mapDbClientToClient(dbClient),
-            clientTypeId: dbClient.client_type_id
+            clientTypeId: dbClient.client_type_id,
+            incidentRecommendedActionsEnabled:
+              dbClient.incident_recommended_actions_enabled !== false,
           }));
 
           setClients(mappedClients);
@@ -117,13 +126,29 @@ export const ClientProvider: React.FC<{ children: ReactNode }> = ({ children }) 
         }
 
         // Group module access by client id
-        const modulesByClient: Record<string, any[]> = {};
+        const modulesByClient: Record<string, ClientModuleRecord[]> = {};
         modulesData?.forEach(module => {
           if (!modulesByClient[module.client_id]) {
             modulesByClient[module.client_id] = [];
           }
           modulesByClient[module.client_id].push(module);
         });
+
+        const clientIds = clientsData.map(c => c.id);
+        const { data: aiFeaturesResponse, error: aiFeaturesError } = await supabase.functions.invoke('client-management', {
+          body: { operation: 'list-ai-features', clientIds },
+        });
+
+        if (aiFeaturesError) {
+          console.error('Error fetching AI features via client-management:', aiFeaturesError);
+        }
+
+        const incidentAiByClient = new Map<string, boolean>(
+          ((aiFeaturesResponse?.rows || []) as Array<{ client_id: string; enabled: boolean }>).map((r) => [
+            r.client_id,
+            r.enabled,
+          ]),
+        );
 
         // Map clients and include their module access
         const mappedClients = clientsData.map(dbClient => {
@@ -133,7 +158,10 @@ export const ClientProvider: React.FC<{ children: ReactNode }> = ({ children }) 
           return {
             ...mapDbClientToClient(dbClient),
             moduleAccess,
-            clientTypeId: dbClient.client_type_id
+            clientTypeId: dbClient.client_type_id,
+            incidentRecommendedActionsEnabled: incidentAiByClient.has(dbClient.id)
+              ? (incidentAiByClient.get(dbClient.id) as boolean)
+              : true,
           };
         });
 
@@ -152,16 +180,16 @@ export const ClientProvider: React.FC<{ children: ReactNode }> = ({ children }) 
     } finally {
       setLoading(false);
     }
-  };
+  }, [isBackofficeMode, client]);
 
   // Load clients from Supabase on mount - context is now only used when appropriate
   useEffect(() => {
     if (isAuthenticated && (isBackofficeUser || currentUser?.role === 'saas_owner')) {
       fetchClients();
     }
-  }, [isAuthenticated, isBackofficeUser, currentUser, state.employeeData]);
+  }, [isAuthenticated, isBackofficeUser, currentUser, state.employeeData, fetchClients]);
 
-  const mapModulesToPermissions = (clientModules: any[]): Partial<ModulePermissions> => {
+  const mapModulesToPermissions = (clientModules: ClientModuleRecord[]): Partial<ModulePermissions> => {
     const permissions: Partial<ModulePermissions> = {
       superAdmin: false,
       incidentReporting: false,

@@ -1,22 +1,31 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import { EduSafeResource } from '@/types/eduSafeTypes';
 import { useAuth } from '@/contexts/auth/AuthContext';
-import { formatUserFullName } from '@/utils/userUtils';
 import { useLocation } from 'react-router-dom';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
+import { useQueryClient } from '@tanstack/react-query';
+import {
+  useEduSafeResourcesList,
+  useAddEduSafeResource,
+  useUpdateEduSafeResource,
+  useDeleteEduSafeResource,
+  edusafeResourceKeys,
+  EduSafeResourceFetchFilters,
+} from '@/hooks/edusafe/useEduSafeResourceQueries';
 
 interface EduSafeContextType {
   resources: EduSafeResource[];
+  totalCount: number;
   addResource: (resource: Omit<EduSafeResource, 'id' | 'uploadDate' | 'uploaderId' | 'uploaderName' | 'ownerType' | 'resourceType'>) => Promise<void>;
-  updateResource: (id: string, updatedResource: Partial<EduSafeResource>) => Promise<void>;
+  updateResource: (id: string, updatedResource: Partial<Omit<EduSafeResource, 'file'>> & { file?: File }) => Promise<void>;
   deleteResource: (id: string) => Promise<void>;
   getResourceById: (id: string) => EduSafeResource | undefined;
   downloadResource: (resource: EduSafeResource) => void;
   getMyResources: () => EduSafeResource[];
   getSaasResources: () => EduSafeResource[];
   loading: boolean;
-  refreshResources: () => Promise<void>;
+  refreshResources: (searchQuery?: string, page?: number, limit?: number, filters?: EduSafeResourceFetchFilters) => Promise<void>;
 }
 
 const EduSafeContext = createContext<EduSafeContextType | undefined>(undefined);
@@ -29,204 +38,93 @@ export const useEduSafe = () => {
   return context;
 };
 
-export const EduSafeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [resources, setResources] = useState<EduSafeResource[]>([]);
-  const [loading, setLoading] = useState(true);
+interface EduSafeListParams {
+  searchQuery?: string;
+  page?: number;
+  limit?: number;
+  filters?: EduSafeResourceFetchFilters;
+}
+
+export const EduSafeProvider: React.FC<{ children: React.ReactNode; skipInitialFetch?: boolean }> = ({ children, skipInitialFetch = false }) => {
   const { user } = useAuth();
   const location = useLocation();
+  const queryClient = useQueryClient();
+  const [listParams, setListParams] = useState<EduSafeListParams>({});
+  const [initiated, setInitiated] = useState(!skipInitialFetch);
+  const noClientIdToastShownRef = useRef(false);
+  const lastQueryErrorRef = useRef<unknown>(null);
 
-  const fetchResources = async () => {
-    try {
-      setLoading(true);
-      
-      if (!user?.clientId) {
-        console.log('No client ID available, skipping fetch');
-        setResources([]);
-        return;
+  // Check if we're in a client context (non-backoffice)
+  const isClientContext = !location.pathname.startsWith('/backoffice');
+  const clientTypeId = user?.client?.client_type?.id || user?.clientType?.id;
+
+  const query = useEduSafeResourcesList({
+    clientId: user?.clientId ?? null,
+    isClientContext,
+    clientTypeId,
+    clientName: user?.client?.name,
+    searchQuery: listParams.searchQuery,
+    page: listParams.page,
+    limit: listParams.limit,
+    category: listParams.filters?.category,
+    ownerType: listParams.filters?.ownerType,
+    enabled: initiated,
+  });
+
+  const refetchRef = useRef(query.refetch);
+  refetchRef.current = query.refetch;
+
+  const resources = query.data?.resources ?? [];
+  const totalCount = query.data?.totalCount ?? 0;
+  // With skipInitialFetch, the query stays disabled until the page's own effect
+  // calls refreshResources — until then query.isFetching is false, which would
+  // otherwise render as "no resources" instead of a loading state.
+  const loading = !initiated || query.isFetching;
+
+  // Wrong concept previously: a missing client context silently returned an empty
+  // list with only a console.log. Surface it to the user instead — and never call
+  // Supabase for it (the query above stays disabled while there is no client id).
+  useEffect(() => {
+    if (initiated && !user?.clientId) {
+      if (!noClientIdToastShownRef.current) {
+        noClientIdToastShownRef.current = true;
+        console.warn('No client ID available, skipping resource fetch');
+        toast.error('Unable to load resources: no client context found');
       }
-
-      // Check if we're in a client context (non-backoffice)
-      const isClientContext = !location.pathname.startsWith('/backoffice');
-      
-      if (isClientContext) {
-        // Use the new edge function for client resource fetching
-        const { data: resourcesData, error } = await supabase.functions
-          .invoke('edusafe-resource-client', {
-            body: { 
-              action: 'fetch_resources',
-              data: { client_id: user.clientId }
-            }
-          });
-
-        if (error) {
-          console.error('Error fetching resources via edge function:', error);
-          toast.error('Failed to load resources');
-          setResources([]);
-          return;
-        }
-
-        // Transform the data to match EduSafeResource structure
-        const transformedResources: EduSafeResource[] = (resourcesData?.resources || []).map((resource: any) => ({
-          id: resource.id,
-          title: resource.title,
-          description: resource.description || '',
-          category: resource.category,
-          tags: Array.isArray(resource.tags) ? resource.tags : [],
-          uploadDate: resource.uploadDate,
-          uploaderId: resource.uploaderId,
-          uploaderName: resource.uploaderName || (resource.uploaderId && user?.id === resource.uploaderId
-            ? formatUserFullName(user)
-            : 'Unknown'),
-          ownerType: resource.ownerType,
-          clientId: resource.clientId,
-          resourceType: resource.resourceType,
-          document_url: resource.document_url,
-          youtube_link: (resource as any)?.youtube_link as string | undefined,
-          file: {
-            id: `file-${resource.id}`,
-            name: resource.title,
-            type: 'application/pdf',
-            size: 0,
-            base64: resource.document_url
-          }
-        }));
-
-        setResources(transformedResources);
-      } else {
-        // Backoffice context - use existing logic
-        // Fetch regular edusafe_resources filtered by client_id
-        const { data: regularResources, error: regularError } = await supabase
-          .from('edusafe_resources')
-          .select('*')
-          .eq('client_id', user.clientId)
-          .order('created_at', { ascending: false });
-
-        if (regularError) throw regularError;
-
-        // Get client type ID from user data
-        const clientTypeId = user?.client?.client_type?.id || user?.clientType?.id;
-
-        // Fetch backoffice resources using the edge function with client_type_id
-        let backofficeResources = [];
-        if (clientTypeId) {
-          const { data: backofficeData, error: backofficeError } = await supabase.functions.invoke('backoffice-edusafe-resource', {
-            body: { 
-              action: 'list',
-              client_type_id: clientTypeId
-            }
-          });
-
-          if (backofficeError) {
-            console.error('Error fetching backoffice resources:', backofficeError);
-          } else {
-            backofficeResources = backofficeData.resources || [];
-          }
-        }
-
-        // Transform database records to EduSafeResource format
-        const transformedResources: EduSafeResource[] = [];
-
-        // Process regular edusafe_resources
-        (regularResources || []).forEach(record => {
-          const youtubeLink = (record as any)?.youtube_link as string | undefined;
-          transformedResources.push({
-            id: record.id,
-            title: record.title,
-            description: record.description || '',
-            category: record.category as any,
-            tags: Array.isArray(record.tags) ? (record.tags as string[]) : [],
-            uploadDate: record.created_at,
-            uploaderId: record.uploaded_by || 'unknown',
-            uploaderName: formatUserFullName(user),
-            ownerType: 'school',
-            clientId: record.client_id,
-            resourceType: 'Organisational Resource',
-            document_url: record.document_url,
-            youtube_link: youtubeLink,
-            file: {
-              id: `file-${record.id}`,
-              name: record.title,
-              type: 'application/pdf',
-              size: 0,
-              base64: record.document_url
-            }
-          });
-        });
-
-        // Process backoffice resources (Global Resources)
-        backofficeResources.forEach(record => {
-          const youtubeLink = (record as any)?.youtube_link as string | undefined;
-          transformedResources.push({
-            id: `backoffice-${record.id}`,
-            title: record.title,
-            description: record.description || '',
-            category: record.category as any,
-            tags: Array.isArray(record.tags) ? (record.tags as string[]) : [],
-            uploadDate: record.created_at,
-            uploaderId: record.uploaded_by || 'unknown',
-            uploaderName: 'EduSafe Team',
-            ownerType: 'saas',
-            clientId: user.clientId, // Use user's client ID for compatibility
-            resourceType: 'Global Resource',
-            document_url: record.document_url,
-            youtube_link: youtubeLink,
-            file: {
-              id: `file-backoffice-${record.id}`,
-              name: record.title,
-              type: 'application/pdf',
-              size: 0,
-              base64: record.document_url
-            }
-          });
-        });
-
-        // Sort all resources by created date
-        transformedResources.sort((a, b) => 
-          new Date(b.uploadDate).getTime() - new Date(a.uploadDate).getTime()
-        );
-
-        console.log(transformedResources,"transformedResources");
-        
-        setResources(transformedResources);
-      }
-    } catch (error) {
-      console.error('Error fetching resources:', error);
-      toast.error('Failed to load resources');
-    } finally {
-      setLoading(false);
+    } else {
+      noClientIdToastShownRef.current = false;
     }
-  };
+  }, [initiated, user?.clientId]);
 
   useEffect(() => {
-    if (user?.clientId) {
-      fetchResources();
-    } else {
-      // Set loading to false and clear resources when no client ID
-      setLoading(false);
-      setResources([]);
+    if (query.isError && query.error !== lastQueryErrorRef.current) {
+      lastQueryErrorRef.current = query.error;
+      console.error('Error fetching resources:', query.error);
+      toast.error('Failed to load resources');
     }
-  }, [user?.clientId]);
+  }, [query.isError, query.error]);
+
+  const addResourceMutation = useAddEduSafeResource();
+  const updateResourceMutation = useUpdateEduSafeResource();
+  const deleteResourceMutation = useDeleteEduSafeResource();
 
   const addResource = async (resource: Omit<EduSafeResource, 'id' | 'uploadDate' | 'uploaderId' | 'uploaderName' | 'ownerType' | 'resourceType'>) => {
     try {
-      const { data, error } = await supabase
-        .from('edusafe_resources')
-        .insert({
+      const clientId = user?.role === 'saas_owner' ? null : user?.clientId ?? null;
+
+      await addResourceMutation.mutateAsync({
+        client_id: clientId,
+        resource: {
           title: resource.title,
           description: resource.description,
           category: resource.category,
           tags: resource.tags,
-          document_url: resource.document_url || resource.file?.base64,
-          uploaded_by: user?.id,
-          client_id: user?.role === 'saas_owner' ? null : user?.clientId
-        })
-        .select()
-        .single();
-
-      if (error) throw error;
+          uploaderId: user?.id,
+          file: { url: resource.document_url || resource.file?.base64 },
+        },
+      });
 
       toast.success('Resource added successfully');
-      await fetchResources(); // Refresh the list
     } catch (error) {
       console.error('Error adding resource:', error);
       toast.error('Failed to add resource');
@@ -234,24 +132,42 @@ export const EduSafeProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   };
 
-  const updateResource = async (id: string, updatedResource: Partial<EduSafeResource>) => {
+  const updateResource = async (id: string, updatedResource: Partial<Omit<EduSafeResource, 'file'>> & { file?: File }) => {
     try {
-      const updateData: any = {};
-      
-      if (updatedResource.title !== undefined) updateData.title = updatedResource.title;
-      if (updatedResource.description !== undefined) updateData.description = updatedResource.description;
-      if (updatedResource.category !== undefined) updateData.category = updatedResource.category;
-      if (updatedResource.tags !== undefined) updateData.tags = updatedResource.tags;
+      if (!user?.clientId) {
+        throw new Error('No client ID found');
+      }
 
-      const { error } = await supabase
-        .from('edusafe_resources')
-        .update(updateData)
-        .eq('id', id);
+      // If a file is provided, use FormData and call the edge function
+      if (updatedResource.file) {
+        const formData = new FormData();
+        formData.append('file', updatedResource.file);
+        formData.append('title', updatedResource.title || '');
+        formData.append('description', updatedResource.description || '');
+        formData.append('category', updatedResource.category || 'posters');
+        formData.append('tags', JSON.stringify(updatedResource.tags || []));
+        formData.append('client_id', user.clientId);
+        formData.append('resource_id', id);
+        if (updatedResource.youtube_link !== undefined) {
+          formData.append('youtube_link', updatedResource.youtube_link || '');
+        }
 
-      if (error) throw error;
+        await updateResourceMutation.mutateAsync({ formData });
+        return;
+      }
 
-      toast.success('Resource updated successfully');
-      await fetchResources(); // Refresh the list
+      // If no file, update metadata only using the edge function with query params
+      await updateResourceMutation.mutateAsync({
+        body: {
+          id,
+          client_id: user.clientId,
+          title: updatedResource.title,
+          description: updatedResource.description,
+          category: updatedResource.category,
+          tags: updatedResource.tags,
+          youtube_link: updatedResource.youtube_link,
+        },
+      });
     } catch (error) {
       console.error('Error updating resource:', error);
       toast.error('Failed to update resource');
@@ -261,15 +177,8 @@ export const EduSafeProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const deleteResource = async (id: string) => {
     try {
-      const { error } = await supabase
-        .from('edusafe_resources')
-        .delete()
-        .eq('id', id);
-
-      if (error) throw error;
-
+      await deleteResourceMutation.mutateAsync({ id, client_id: user?.clientId });
       toast.success('Resource deleted successfully');
-      await fetchResources(); // Refresh the list
     } catch (error) {
       console.error('Error deleting resource:', error);
       toast.error('Failed to delete resource');
@@ -280,119 +189,135 @@ export const EduSafeProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const getResourceById = (id: string) => {
     return resources.find(resource => resource.id === id);
   };
-  
+
   const downloadResource = async (resource: EduSafeResource) => {
     try {
-      let downloadUrl = resource.document_url;
-      let filename = `${resource.title}`;
+      const rawUrl = resource.document_url;
 
-      if (!downloadUrl && resource.file?.base64) {
-        // Fallback to base64 if document_url is not available
-        downloadUrl = resource.file.base64;
-        filename = resource.file.name || `${resource.title}`;
-      }
-
-      if (!downloadUrl) {
+      if (!rawUrl) {
         toast.error('No file available to download');
         return;
       }
 
-      // Extract filename and extension from URL if it's a document_url
-      if (resource.document_url) {
-        const urlParts = resource.document_url.split('/');
-        const lastPart = urlParts[urlParts.length - 1];
-        if (lastPart && lastPart.includes('.')) {
-          filename = lastPart;
-        } else {
-          // If no extension in URL, try to determine from content type or default to .pdf
-          const fileExtension = resource.document_url.split('.').pop()?.toLowerCase();
-          if (fileExtension && ['pdf', 'jpg', 'jpeg', 'png', 'gif', 'doc', 'docx', 'xls', 'xlsx'].includes(fileExtension)) {
-            filename = `${resource.title}.${fileExtension}`;
-          } else {
-            filename = `${resource.title}.pdf`;
-          }
-        }
-      } else {
-        // For base64 files, use the file name if available
-        filename = resource.file?.name || `${resource.title}.pdf`;
-      }
+      // Derive a clean filename from the URL or title
+      const urlFilename = rawUrl.split('?')[0].split('/').pop();
+      const filename = urlFilename && urlFilename.includes('.')
+        ? decodeURIComponent(urlFilename)
+        : resource.file?.name || `${resource.title}.pdf`;
 
-      // For Supabase storage URLs, we need to fetch the file as a blob to force download
-      if (resource.document_url && resource.document_url.includes('supabase.co')) {
+      // Always download via blob so the `download` attribute is honoured.
+      // Browsers silently ignore `download` on cross-origin URLs, which causes
+      // them to open the file in a new tab instead of saving it.
+      const getBlob = async (): Promise<Blob> => {
+        // Try Supabase SDK first (handles auth, works for private buckets)
         try {
-          const response = await fetch(downloadUrl);
-          if (!response.ok) {
-            throw new Error(`HTTP error! status: ${response.status}`);
+          const urlObj = new URL(rawUrl);
+          const pathMatch = urlObj.pathname.match(
+            /\/storage\/v1\/object\/(?:public|sign)\/edusafe-resources\/(.+)/
+          );
+          if (pathMatch?.[1]) {
+            const filePath = decodeURIComponent(pathMatch[1].split('?')[0]);
+            const { data, error } = await supabase.storage
+              .from('edusafe-resources')
+              .download(filePath);
+            if (!error && data) return data;
           }
-          
-          const blob = await response.blob();
-          const url = window.URL.createObjectURL(blob);
-          
-          // Create a link element
-          const link = document.createElement('a');
-          link.href = url;
-          link.download = filename;
-          
-          // Append to document
-          document.body.appendChild(link);
-          
-          // Trigger download
-          link.click();
-          
-                // Clean up
-      document.body.removeChild(link);
-      window.URL.revokeObjectURL(url);
-        } catch (fetchError) {
-          console.error('Error fetching file:', fetchError);
-          // Fallback to direct link if fetch fails
-          const link = document.createElement('a');
-          link.href = downloadUrl;
-          link.download = filename;
-          link.target = '_blank';
-          link.rel = 'noopener noreferrer';
-          document.body.appendChild(link);
-          link.click();
-          document.body.removeChild(link);
+
+          // Relative path fallback: "edusafe-resources/client/file.pdf"
+          const relMatch = rawUrl.replace(/^\//, '').match(/^edusafe-resources\/(.+)/);
+          if (relMatch?.[1]) {
+            const filePath = decodeURIComponent(relMatch[1].split('?')[0]);
+            const { data, error } = await supabase.storage
+              .from('edusafe-resources')
+              .download(filePath);
+            if (!error && data) return data;
+          }
+        } catch {
+          // rawUrl is not an absolute URL — fall through
         }
-      } else {
-        // For other URLs (like base64), use the original method
-        const link = document.createElement('a');
-        link.href = downloadUrl;
-        link.download = filename;
-        link.target = '_blank';
-        link.rel = 'noopener noreferrer';
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-      }
+
+        // Last resort: plain fetch (works for public URLs)
+        const res = await fetch(rawUrl);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.blob();
+      };
+
+      const blob = await getBlob();
+      const blobUrl = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      // Delay revocation so the browser has time to start the download
+      setTimeout(() => window.URL.revokeObjectURL(blobUrl), 10000);
     } catch (error) {
       toast.error('Failed to download resource');
       console.error('Download error:', error);
     }
   };
-  
+
   const getMyResources = () => {
     if (!user) return [];
-    
+
     if (user.role === 'saas_owner') {
       return resources.filter(r => r.ownerType === 'saas');
     }
-    
-    return resources.filter(r => 
+
+    return resources.filter(r =>
       r.ownerType === 'school' && r.clientId === user.clientId
     );
   };
-  
+
   const getSaasResources = () => {
     return resources.filter(r => r.ownerType === 'saas');
   };
 
-  const refreshResources = async () => {
-    await fetchResources();
-  };
+  const refreshResources = useCallback(async (
+    searchQuery?: string,
+    page?: number,
+    limit?: number,
+    filters?: EduSafeResourceFetchFilters
+  ) => {
+    setInitiated(true);
+
+    // No-arg calls (after upload/edit/delete helpers) keep the current list filters
+    if (
+      searchQuery === undefined &&
+      page === undefined &&
+      limit === undefined &&
+      filters === undefined
+    ) {
+      await refetchRef.current();
+      return;
+    }
+
+    // Force this specific page/filter combination to be treated as stale even
+    // if it's still within the query's staleTime window — otherwise navigating
+    // back to an already-visited page (e.g. page 1 after page 2) finds fresh
+    // cached data, skips the network call entirely, and `query.isFetching`
+    // (and therefore `loading`) never flips true for that page.
+    queryClient.invalidateQueries({
+      queryKey: edusafeResourceKeys.list({
+        clientId: user?.clientId ?? null,
+        isClientContext,
+        clientTypeId,
+        searchQuery,
+        page,
+        limit,
+        category: filters?.category,
+        ownerType: filters?.ownerType,
+      }),
+      exact: true,
+    });
+
+    setListParams({ searchQuery, page, limit, filters });
+  }, [queryClient, user?.clientId, isClientContext, clientTypeId]);
 
   const value = {
     resources,
+    totalCount,
     addResource,
     updateResource,
     deleteResource,

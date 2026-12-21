@@ -1,5 +1,7 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { getSupabaseUrl, getSupabaseServiceRoleKey } from '../_shared/env.ts';
+import { encryptDocNumber, isProtectedDocType, maskDocNumber } from '../_shared/docNumberCrypto.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -7,24 +9,31 @@ const corsHeaders = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
+// Maps an employee_document_type.name (Employee Verification) to the
+// compliance document key used by the Users module
+// (src/constants/employeeComplianceDocuments.ts). Keep in sync with the
+// equivalent map in supabase/functions/fetch-employee-document-prefill.
+const PROFILE_DOCUMENT_KEY_BY_TYPE: Record<string, string> = {
+  aadhar: 'aadhaarCard',
+  pan: 'panCard',
+  passport: 'passport',
+};
+
+const PROFILE_DOCUMENTS_BUCKET = 'employee_profile_documents';
+
 interface DocumentUploadRequest {
   employeeId: string;
   clientId: string;
   documentTypeId: string;
   documentNumber?: string;
-  documentFile: {
+  // #974: optional for number-only gov IDs (Aadhaar, PAN, Passport, Voter ID)
+  documentFile?: {
     name: string;
     type: string;
     size: number;
     base64: string; // may include data: prefix
   };
   params?: Record<string, any>; // For DOB, account details, etc.
-}
-
-function getEnv(name: string): string {
-  const value = Deno.env.get(name);
-  if (!value) throw new Error(`${name} is not set`);
-  return value;
 }
 
 // Sanitize filename for storage
@@ -54,9 +63,9 @@ serve(async (req) => {
   }
 
   try {
-    const supabaseUrl = getEnv('SUPABASE_URL');
-    const supabaseServiceKey = getEnv('SUPABASE_SERVICE_ROLE_KEY');
-    const storageBase = Deno.env.get('PUBLIC_STORAGE_BASE_URL') || 'https://ybvxkiubnnixntghojyy.supabase.co/storage/v1/object/public';
+    const supabaseUrl = getSupabaseUrl();
+    const supabaseServiceKey = getSupabaseServiceRoleKey();
+    const storageBase = Deno.env.get('PUBLIC_STORAGE_BASE_URL');
     const normalizedBase = storageBase.replace(/\/$/, '');
 
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
@@ -64,7 +73,7 @@ serve(async (req) => {
     const body: DocumentUploadRequest = await req.json();
     const { employeeId, clientId, documentTypeId, documentNumber, documentFile, params } = body;
 
-    if (!employeeId || !clientId || !documentTypeId || !documentFile) {
+    if (!employeeId || !clientId || !documentTypeId) {
       return new Response(JSON.stringify({ error: 'Missing required fields' }), { 
         status: 400, 
         headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
@@ -74,7 +83,7 @@ serve(async (req) => {
     // 1) Validate employee belongs to client
     const { data: employee, error: empErr } = await supabase
       .from('employees')
-      .select('id, client_id')
+      .select('id, client_id, employee_id, documents')
       .eq('id', employeeId)
       .eq('client_id', clientId)
       .single();
@@ -100,6 +109,22 @@ serve(async (req) => {
       });
     }
 
+    // #974: Aadhaar, PAN, Passport and Voter ID are number-only (no file upload).
+    // Every other type (incl. Driving Licence) still requires a file as before.
+    const isNumberOnlyGovId = isProtectedDocType(docType.name);
+    if (!isNumberOnlyGovId && !documentFile) {
+      return new Response(JSON.stringify({ error: 'Missing required fields' }), { 
+        status: 400, 
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
+      });
+    }
+    if (isNumberOnlyGovId && !documentNumber) {
+      return new Response(JSON.stringify({ error: 'Document number is required' }), { 
+        status: 400, 
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
+      });
+    }
+
     // 3) Get pending status ID
     const { data: pendingStatus, error: statusErr } = await supabase
       .from('document_status')
@@ -115,8 +140,10 @@ serve(async (req) => {
     }
 
     // 4) Upload file to storage (single file, no loop)
+    // #974: upload disabled for number-only gov IDs (Aadhaar, PAN, Passport, Voter ID).
+    // The existing upload logic below is kept as-is for all other document types.
     let storagePath = '';
-    try {
+    if (documentFile && !isNumberOnlyGovId) try {
       const base64Data = documentFile.base64.split(',')[1] || documentFile.base64;
       const binaryData = Uint8Array.from(atob(base64Data), c => c.charCodeAt(0));
       
@@ -151,8 +178,11 @@ serve(async (req) => {
     const documentData = {
       employee_id: employeeId,
       document_type_id: documentTypeId,
-      document_number: documentNumber || null,
-      document_url: storagePath, // Store only the file path
+      // #974: gov ID numbers are stored encrypted at rest
+      document_number: isNumberOnlyGovId
+        ? await encryptDocNumber(documentNumber)
+        : (documentNumber || null),
+      document_url: storagePath || null, // Store only the file path
       verification_status: 'pending',
       document_status_id: pendingStatus.id,
       params: params || {},
@@ -160,7 +190,7 @@ serve(async (req) => {
       updated_at: new Date().toISOString()
     };
 
-    console.log('Creating document record:', documentData);
+    console.log('Creating document record:', { ...documentData, document_number: maskDocNumber(documentData.document_number) });
 
     const { data: documentRecord, error: insertError } = await supabase
       .from('employee_documents')
@@ -189,9 +219,64 @@ serve(async (req) => {
       });
     }
 
-    console.log('Document record created successfully:', documentRecord);
+    console.log('Document record created successfully:', documentRecord.id);
 
-    // 6) Return success response with document info
+    // 6) Best-effort sync back to the Users module: Aadhaar/PAN/Passport
+    // uploaded here should replace the matching profile document so the two
+    // modules don't drift. Never fails the request - the verification
+    // document above is already saved.
+    let profileSyncWarning: string | undefined;
+    const profileDocKey = PROFILE_DOCUMENT_KEY_BY_TYPE[docType.name];
+    // #974: skipped for number-only gov IDs, since no file is uploaded for them
+    if (profileDocKey && documentFile && !isNumberOnlyGovId) {
+      try {
+        const base64Data = documentFile.base64.split(',')[1] || documentFile.base64;
+        const profileBinaryData = Uint8Array.from(atob(base64Data), c => c.charCodeAt(0));
+        const profileSanitizedFileName = sanitizeFilename(documentFile.name);
+        const profileTimestamp = Date.now();
+        const employeeKey = employee.employee_id || employeeId;
+        const profileStoragePath = `${clientId}/${employeeKey}/${profileDocKey}/${profileTimestamp}_${profileSanitizedFileName}`;
+
+        const { error: profileUploadError } = await supabase.storage
+          .from(PROFILE_DOCUMENTS_BUCKET)
+          .upload(profileStoragePath, profileBinaryData, {
+            contentType: documentFile.type,
+            upsert: false
+          });
+
+        if (profileUploadError) {
+          throw new Error(`Profile upload failed: ${profileUploadError.message}`);
+        }
+
+        const existingProfileDocuments = Array.isArray(employee.documents) ? employee.documents : [];
+        const otherProfileDocuments = existingProfileDocuments.filter((doc: any) => doc?.key !== profileDocKey);
+        const mergedProfileDocuments = [
+          ...otherProfileDocuments,
+          {
+            key: profileDocKey,
+            fileName: profileSanitizedFileName,
+            filePath: profileStoragePath,
+            uploadedAt: new Date().toISOString(),
+          },
+        ];
+
+        const { error: profileUpdateError } = await supabase
+          .from('employees')
+          .update({ documents: mergedProfileDocuments })
+          .eq('id', employeeId);
+
+        if (profileUpdateError) {
+          throw new Error(`Profile document update failed: ${profileUpdateError.message}`);
+        }
+
+        console.log(`Synced ${profileDocKey} back to Users module at ${profileStoragePath}`);
+      } catch (syncError) {
+        console.error('Error syncing document back to Users module:', syncError);
+        profileSyncWarning = (syncError as Error).message || 'Failed to sync document to Users module';
+      }
+    }
+
+    // 7) Return success response with document info
     const response = {
       success: true,
       message: `${docType.name} document uploaded successfully`,
@@ -200,15 +285,18 @@ serve(async (req) => {
         employeeId: documentRecord.employee_id,
         documentTypeId: documentRecord.document_type_id,
         documentTypeName: documentRecord.document_type?.name || '',
-        documentNumber: documentRecord.document_number,
-        documentImage: `${normalizedBase}/employee-documents/${storagePath}`, // Full URL for frontend
+        documentNumber: isNumberOnlyGovId
+          ? maskDocNumber(documentNumber)
+          : documentRecord.document_number,
+        documentImage: storagePath ? `${normalizedBase}/employee-documents/${storagePath}` : null, // Full URL for frontend
         verificationStatus: documentRecord.verification_status,
         documentStatusId: documentRecord.document_status_id,
         documentStatusName: documentRecord.document_status?.name || '',
         params: documentRecord.params,
         createdAt: documentRecord.created_at,
         updatedAt: documentRecord.updated_at
-      }
+      },
+      ...(profileSyncWarning ? { profileSyncWarning } : {})
     };
 
     return new Response(JSON.stringify(response), {

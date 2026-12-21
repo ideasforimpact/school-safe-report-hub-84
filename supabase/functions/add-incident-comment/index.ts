@@ -1,10 +1,19 @@
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+import { getSupabaseUrl, getSupabaseServiceRoleKey } from '../_shared/env.ts'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+}
+
+interface CommentDocumentInput {
+  name?: string;
+  type?: string;
+  size?: number;
+  url?: string;
+  path?: string;
 }
 
 serve(async (req) => {
@@ -15,10 +24,12 @@ serve(async (req) => {
 
   try {
     // Initialize Supabase client
-    const supabaseUrl = Deno.env.get('SUPABASE_URL')!
-    const supabaseKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
+    const supabaseUrl = getSupabaseUrl()
+    const supabaseKey = getSupabaseServiceRoleKey()
     const supabase = createClient(supabaseUrl, supabaseKey)
 
+    console.log("Checking 1");
+    
     // Parse request body
     const { client_id, incident_id, comment, documents } = await req.json()
     
@@ -87,12 +98,15 @@ serve(async (req) => {
       if (currentUser) {
         currentUserId = currentUser.id
         
-        // Try to get real name from employees table
+        // Try to get real name from employees table. Multi-client users
+        // have N rows with the same user_id — for display any one row's
+        // name is fine, so .limit(1).maybeSingle() avoids PGRST116.
         const { data: employee, error: employeeError } = await supabase
           .from('employees')
           .select('first_name, last_name, email')
           .eq('user_id', currentUser.id)
-          .single()
+          .limit(1)
+          .maybeSingle()
         
         if (employee && !employeeError) {
           // Use real name from employees table
@@ -125,13 +139,13 @@ serve(async (req) => {
       assignedTo: { id: currentUserId, name: currentUserName },
       status: 'Pending',
       createdBy: { id: currentUserId, name: currentUserName },
-      files: (documents || []).map((doc: any) => ({
+      files: (documents || []).map((doc: CommentDocumentInput | string) => ({
         id: crypto.randomUUID(),
-        name: doc.name || doc,
-        type: doc.type || 'application/octet-stream',
-        size: doc.size || 0,
-        url: doc.url || '',
-        path: doc.path || ''
+        name: (typeof doc === 'string' ? doc : doc.name) || doc,
+        type: (typeof doc === 'string' ? undefined : doc.type) || 'application/octet-stream',
+        size: (typeof doc === 'string' ? undefined : doc.size) || 0,
+        url: (typeof doc === 'string' ? undefined : doc.url) || '',
+        path: (typeof doc === 'string' ? undefined : doc.path) || ''
       })),
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()

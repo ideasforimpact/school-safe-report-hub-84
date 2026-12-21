@@ -1,6 +1,7 @@
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { getSupabaseUrl, getSupabaseServiceRoleKey, getSupabaseAnonKey } from '../_shared/env.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -8,8 +9,9 @@ const corsHeaders = {
 };
 
 // Initialize Supabase client with environment variables
-const supabaseUrl = Deno.env.get('SUPABASE_URL') || '';
-const supabaseServiceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '';
+const supabaseUrl = getSupabaseUrl();
+const supabaseServiceKey = getSupabaseServiceRoleKey();
+const supabaseAnonKey = getSupabaseAnonKey();
 const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
 interface ClientData {
@@ -28,9 +30,13 @@ interface ClientData {
   auth_providers?: string;
   moduleAccess?: Record<string, boolean>;
   superAdminEmail?: string;
+  secondarySuperAdminEmails?: string[];
   clientTypeId?: string;
   authProviders?: Record<string, boolean>;
   website?: string;
+  whitelistedIPs?: Array<{ ip: string; name?: string }>;
+  is_head_office?: boolean;
+  mapped_client_ids?: string[];
 }
 
 interface ModuleInfo {
@@ -38,6 +44,8 @@ interface ModuleInfo {
   module_id: string;
   is_admin: boolean;
 }
+
+const REQUIRE_MAPPINGS_FOR_HEAD_OFFICE = false;
 
 // Check if super admin email domain is allowed
 function isSuperAdminEmailDomainAllowed(email: string, allowedDomains: string | null): boolean {
@@ -50,7 +58,7 @@ function isSuperAdminEmailDomainAllowed(email: string, allowedDomains: string | 
   return domainsArray.some(domain => domain.toLowerCase() === emailDomain);
 }
 
-// Helper function to upload logo to storage and return public URL
+// Helper function to upload logo to storage and return storage path (not full URL)
 async function uploadLogoToStorage(logoBase64: string, clientId: string): Promise<string | null> {
   try {
     if (!logoBase64 || !logoBase64.includes(',')) {
@@ -67,6 +75,7 @@ async function uploadLogoToStorage(logoBase64: string, clientId: string): Promis
     const binaryData = Uint8Array.from(atob(base64Data), c => c.charCodeAt(0));
     
     // Create folder structure with client ID and generate unique filename
+    // Store as path: client-logos/{clientId}/logo.{ext}
     const fileName = `${clientId}/logo.${fileExtension}`;
     
     console.log(`Uploading logo to storage: ${fileName}, size: ${binaryData.length} bytes`);
@@ -84,13 +93,11 @@ async function uploadLogoToStorage(logoBase64: string, clientId: string): Promis
       return null;
     }
     
-    // Get public URL
-    const { data: urlData } = supabase.storage
-      .from('client-logos')
-      .getPublicUrl(fileName);
-    
-    console.log('Logo uploaded successfully, public URL:', urlData.publicUrl);
-    return urlData.publicUrl;
+    // Return storage path instead of full URL
+    // Path format: client-logos/{clientId}/logo.{ext}
+    const storagePath = `client-logos/${fileName}`;
+    console.log('Logo uploaded successfully, storage path:', storagePath);
+    return storagePath;
   } catch (err) {
     console.error('Error in uploadLogoToStorage:', err);
     return null;
@@ -98,7 +105,16 @@ async function uploadLogoToStorage(logoBase64: string, clientId: string): Promis
 }
 
 // Helper function to validate super admin email before creation
-async function validateSuperAdminEmail(superAdminEmail: string, clientId?: string): Promise<{ isValid: boolean, existingEmployee?: any, error?: string }> {
+// allowCrossClientReuse: Feature 1 — a secondary super admin's email is
+// explicitly allowed to already be registered (primary or secondary) for
+// OTHER active clients; only a primary super admin registration must be
+// unique to one active client at a time. Callers registering a secondary
+// admin should pass this as true.
+async function validateSuperAdminEmail(
+  superAdminEmail: string,
+  clientId?: string,
+  options: { allowCrossClientReuse?: boolean } = {},
+): Promise<{ isValid: boolean, existingEmployee?: any, error?: string }> {
   try {
     // Check if employee with this email already exists
     const { data: existingEmployees, error: checkError } = await supabase
@@ -112,22 +128,28 @@ async function validateSuperAdminEmail(superAdminEmail: string, clientId?: strin
     }
 
     if (existingEmployees && existingEmployees.length > 0) {
-      // Check if any existing employee belongs to an active client
-      const activeClientEmployee = existingEmployees.find(emp => 
-        emp.clients && emp.clients.active && emp.clients.id !== clientId
+      // Check if any existing employee belongs to an active client. When
+      // allowCrossClientReuse is set (secondary admin registrations), the
+      // exception only covers reuse against ANOTHER SUPER ADMIN
+      // registration — an unrelated regular employee at a different active
+      // client must still block, so their identity can't be silently
+      // promoted to super admin elsewhere just by typing their email here.
+      const activeClientEmployee = existingEmployees.find(emp =>
+        emp.clients && emp.clients.active && emp.clients.id !== clientId &&
+        (!options.allowCrossClientReuse || emp.is_super_admin !== true)
       );
 
       if (activeClientEmployee) {
         console.error(`Employee with email ${superAdminEmail} already exists for active client: ${activeClientEmployee.clients.name}`);
-        return { 
-          isValid: false, 
+        return {
+          isValid: false,
           existingEmployee: activeClientEmployee,
-          error: `Employee with email ${superAdminEmail} already exists for active client: ${activeClientEmployee.clients.name}` 
+          error: `Employee with email ${superAdminEmail} already exists for active client: ${activeClientEmployee.clients.name}`
         };
       }
 
       // Check if employee exists for the same client (this might be an update scenario)
-      const sameClientEmployee = existingEmployees.find(emp => 
+      const sameClientEmployee = existingEmployees.find(emp =>
         emp.clients && emp.clients.id === clientId
       );
 
@@ -145,11 +167,17 @@ async function validateSuperAdminEmail(superAdminEmail: string, clientId?: strin
 }
 
 // Helper function to create employee from super admin email
-async function createEmployeeFromSuperAdminEmail(clientId: string, superAdminEmail: string) {
+async function createEmployeeFromSuperAdminEmail(
+  clientId: string,
+  superAdminEmail: string,
+  options: { isSecondary?: boolean } = {},
+) {
   try {
     // First validate the email
-    const validation = await validateSuperAdminEmail(superAdminEmail, clientId);
-    
+    const validation = await validateSuperAdminEmail(superAdminEmail, clientId, {
+      allowCrossClientReuse: options.isSecondary === true,
+    });
+
     if (!validation.isValid) {
       throw new Error(validation.error || 'Super admin email validation failed');
     }
@@ -162,17 +190,38 @@ async function createEmployeeFromSuperAdminEmail(clientId: string, superAdminEma
 
     // Extract employee_id from the email (part before @ symbol)
     const employeeId = superAdminEmail.split('@')[0];
+    const { data: adminDept,adminDepterror } = await supabase
+      .from('employee_departments')
+      .select('id')
+      .eq('department_name', 'admin')
+      .single();
+
+    const { data: emptype,emptypeterror } = await supabase
+      .from('employee_type')
+      .select('id')
+      .eq('type_name', 'permanent')
+      .single();
     
+    console.log('fetch the department id',adminDept);
+    console.log('fetch the type id',emptype);
+    
+    if (adminDepterror || !adminDept) {
+      throw new Error('Admin department not found');
+    }
+    if (emptypeterror || !emptype) {
+      throw new Error('permanent type not found');
+    }
     // Create the employee record
     const employeeData = {
       employee_id: employeeId,
       first_name: employeeId, // Using the part before @ as first name
       last_name: '', // Empty last name
       email: superAdminEmail,
-      department: 'Admin',
-      employee_type: 'permanent',
+      department: adminDept.id,
+      employee_type: emptype.id,
       status: true,
       is_super_admin: true,
+      is_secondary_super_admin: !!options.isSecondary,
       client_id: clientId,
       joining_date: new Date().toISOString()
     };
@@ -206,6 +255,7 @@ async function updateSuperAdminEmployee(clientId: string, superAdminEmail: strin
       .select('*')
       .eq('client_id', clientId)
       .eq('is_super_admin', true)
+      .eq('is_secondary_super_admin', false)
       .single();
 
     if (empError) {
@@ -217,8 +267,26 @@ async function updateSuperAdminEmployee(clientId: string, superAdminEmail: strin
       return null;
     }
     
-    // Update existing employee if email changed
+    // Check if super admin email has changed ->
+    // If email changed, we need to set user_id to null before updating
+
+
+    
     if (existingEmployee.email !== superAdminEmail) {
+            // First, set user_id to null when email changes
+      const { error: nullifyError } = await supabase
+        .from('employees')
+        .update({ user_id: null })
+        .eq('id', existingEmployee.id);
+
+      if (nullifyError) {
+        console.error('Error setting user_id to null:', nullifyError);
+        // Continue with update even if nullify fails, but log the error
+      } else {
+        console.log('Successfully set user_id to null for employee:', existingEmployee.id);
+      }
+
+      // Then update the email and other fields
       const employeeId = superAdminEmail.split('@')[0];
       const { data, error } = await supabase
         .from('employees')
@@ -242,6 +310,82 @@ async function updateSuperAdminEmployee(clientId: string, superAdminEmail: strin
   } catch (err) {
     console.error('Error in updateSuperAdminEmployee:', err);
     return null;
+  }
+}
+
+async function syncSecondarySuperAdminEmployees(clientId: string, secondaryEmails: string[]) {
+  const desiredEmails = Array.from(
+    new Set((secondaryEmails || []).map((e) => (e || '').trim().toLowerCase()).filter((e) => e.length > 0))
+  );
+
+  const { data: clientEmployeesData, error: fetchError } = await supabase
+    .from('employees')
+    .select('id, email, is_secondary_super_admin')
+    .eq('client_id', clientId);
+
+  if (fetchError) {
+    console.error('Error fetching employees for secondary super admin sync:', fetchError);
+    throw new Error(`Failed to fetch employees for secondary super admin sync: ${fetchError.message}`);
+  }
+
+  const clientEmployees: any[] = clientEmployeesData || [];
+  const employeesByEmail = new Map(
+    clientEmployees.map((row) => [(row.email || '').toLowerCase(), row])
+  );
+  const currentSecondaries = clientEmployees.filter((row) => row.is_secondary_super_admin === true);
+
+  const toRemove = currentSecondaries.filter((row) => !desiredEmails.includes((row.email || '').toLowerCase()));
+  if (toRemove.length > 0) {
+    const removeIds = toRemove.map((row) => row.id);
+
+    const { error: moduleError } = await supabase
+      .from('employee_modules')
+      .delete()
+      .in('employee_id', removeIds);
+
+    if (moduleError) {
+      console.error('Error deleting module permissions for removed secondary super admins:', moduleError);
+    }
+
+    const { error: deleteError } = await supabase
+      .from('employees')
+      .delete()
+      .in('id', removeIds);
+
+    if (deleteError) {
+      if (deleteError.code === '23503') {
+        const { error: deactivateError } = await supabase
+          .from('employees')
+          .update({ is_super_admin: false, is_secondary_super_admin: false, status: false })
+          .in('id', removeIds);
+
+        if (deactivateError) {
+          console.error('Error deactivating removed secondary super admins after delete failed:', deactivateError);
+          throw new Error(`Failed to remove secondary super admin(s): ${deactivateError.message}`);
+        }
+      } else {
+        console.error('Error deleting removed secondary super admins:', deleteError);
+        throw new Error(`Failed to remove secondary super admin(s): ${deleteError.message}`);
+      }
+    }
+  }
+
+  // Promote or create secondaries that are newly present in the list.
+  for (const email of desiredEmails) {
+    const existing = employeesByEmail.get(email);
+
+    if (existing?.is_secondary_super_admin) continue;
+
+    if (existing) {
+      // An existing employee of this client is never promotable — a secondary super
+      // admin must be a new person. handleUpdateClient rejects this up front with a
+      // 400; this throw is the backstop so no other caller can promote silently.
+      throw new Error(
+        `${email} already belongs to an employee of this client and cannot be added as a secondary super admin.`
+      );
+    } else {
+      await createEmployeeFromSuperAdminEmail(clientId, email, { isSecondary: true });
+    }
   }
 }
 
@@ -625,6 +769,127 @@ async function deleteClientData(clientId: string) {
   }
 }
 
+// Function to process IP whitelisting
+async function processIPWhitelist(clientId: string, whitelistedIPs: Array<{ ip: string; name?: string }>): Promise<boolean> {
+  try {
+    console.log(`Processing IP whitelist for client ${clientId}:`, JSON.stringify(whitelistedIPs, null, 2));
+    
+    if (!whitelistedIPs || whitelistedIPs.length === 0) {
+      console.log('No IPs to process, deactivating all existing IPs');
+      // Deactivate all existing IPs instead of deleting (for audit purposes)
+      const { error: deactivateError } = await supabase
+        .from('client_ip_whitelist')
+        .update({ is_active: false })
+        .eq('client_id', clientId);
+      
+      if (deactivateError) {
+        console.error(`Error deactivating IPs for client ${clientId}:`, deactivateError);
+        return false;
+      }
+      return true;
+    }
+
+    // Verify client exists
+    const { data: clientData, error: clientError } = await supabase
+      .from('clients')
+      .select('id')
+      .eq('id', clientId)
+      .single();
+
+    if (clientError || !clientData) {
+      console.error(`Client ${clientId} does not exist in database:`, clientError);
+      return false;
+    }
+
+    // Get existing IPs
+    const { data: existingIPs, error: fetchError } = await supabase
+      .from('client_ip_whitelist')
+      .select('ip_address')
+      .eq('client_id', clientId);
+
+    if (fetchError) {
+      console.error(`Error fetching existing IPs for client ${clientId}:`, fetchError);
+      return false;
+    }
+
+    const existingIPSet = new Set(existingIPs?.map(ip => ip.ip_address) || []);
+
+    // Process each IP
+    for (const ipData of whitelistedIPs) {
+      const { ip, name } = ipData;
+      
+      if (!ip || ip.trim() === '') {
+        console.error('Invalid IP address:', ip);
+        continue;
+      }
+
+      const trimmedIP = ip.trim();
+
+      // Check if IP already exists
+      if (existingIPSet.has(trimmedIP)) {
+        // Update existing IP (reactivate if needed, update name)
+        console.log(`Updating existing IP: ${trimmedIP}`);
+        const { error: updateError } = await supabase
+          .from('client_ip_whitelist')
+          .update({
+            name: name || null,
+            is_active: true,
+            updated_at: new Date().toISOString()
+          })
+          .eq('client_id', clientId)
+          .eq('ip_address', trimmedIP);
+
+        if (updateError) {
+          console.error(`Error updating IP ${trimmedIP} for client ${clientId}:`, updateError);
+          return false;
+        }
+      } else {
+        // Insert new IP
+        console.log(`Inserting new IP: ${trimmedIP} with name: ${name || 'N/A'}`);
+        const { error: insertError } = await supabase
+          .from('client_ip_whitelist')
+          .insert({
+            client_id: clientId,
+            ip_address: trimmedIP,
+            name: name || null,
+            is_active: true
+          });
+
+        if (insertError) {
+          console.error(`Error inserting IP ${trimmedIP} for client ${clientId}:`, insertError);
+          return false;
+        }
+      }
+    }
+
+    // Deactivate IPs that are no longer in the list
+    const newIPSet = new Set(whitelistedIPs.map(ip => ip.ip.trim()));
+    const ipsToDeactivate = existingIPs?.filter(ip => !newIPSet.has(ip.ip_address)) || [];
+
+    if (ipsToDeactivate.length > 0) {
+      console.log(`Deactivating ${ipsToDeactivate.length} IPs that are no longer in the list`);
+      const ipsToDeactivateList = ipsToDeactivate.map(ip => ip.ip_address);
+      
+      const { error: deactivateError } = await supabase
+        .from('client_ip_whitelist')
+        .update({ is_active: false, updated_at: new Date().toISOString() })
+        .eq('client_id', clientId)
+        .in('ip_address', ipsToDeactivateList);
+
+      if (deactivateError) {
+        console.error(`Error deactivating IPs for client ${clientId}:`, deactivateError);
+        return false;
+      }
+    }
+
+    console.log(`Successfully processed IP whitelist for client ${clientId}`);
+    return true;
+  } catch (err) {
+    console.error('Error in processIPWhitelist:', err);
+    return false;
+  }
+}
+
 // Function to process module access based on the provided module information
 async function processModuleAccess(clientId: string, moduleInfoArray: ModuleInfo[], isCreation: boolean = false): Promise<boolean> {
   try {
@@ -709,6 +974,284 @@ async function processModuleAccess(clientId: string, moduleInfoArray: ModuleInfo
   }
 }
 
+/** Must match migration backfill / src/constants/aiFeatureKeys.ts */
+const AI_FEATURE_INCIDENT_RECOMMENDED_ACTIONS = 'incident_recommended_actions'
+
+async function upsertClientAiIncidentRecommendedActions(clientId: string, enabled: boolean): Promise<void> {
+  const now = new Date().toISOString()
+  const { error } = await supabase
+    .from('client_ai_features')
+    .upsert(
+      {
+        client_id: clientId,
+        feature_key: AI_FEATURE_INCIDENT_RECOMMENDED_ACTIONS,
+        enabled,
+        updated_at: now,
+      },
+      { onConflict: 'client_id,feature_key' },
+    )
+  if (error) {
+    throw new Error(`Failed to upsert client AI feature: ${error.message}`)
+  }
+}
+
+async function getClientAiIncidentRecommendedActions(clientId: string): Promise<boolean> {
+  const { data, error } = await supabase
+    .from('client_ai_features')
+    .select('enabled')
+    .eq('client_id', clientId)
+    .eq('feature_key', AI_FEATURE_INCIDENT_RECOMMENDED_ACTIONS)
+    .maybeSingle()
+
+  if (error) {
+    throw new Error(`Failed to fetch client AI feature: ${error.message}`)
+  }
+
+  return data?.enabled !== false
+}
+
+async function listClientAiIncidentRecommendedActions(clientIds: string[]): Promise<Array<{ client_id: string; enabled: boolean }>> {
+  if (!Array.isArray(clientIds) || clientIds.length === 0) return []
+
+  const { data, error } = await supabase
+    .from('client_ai_features')
+    .select('client_id, enabled')
+    .eq('feature_key', AI_FEATURE_INCIDENT_RECOMMENDED_ACTIONS)
+    .in('client_id', clientIds)
+
+  if (error) {
+    throw new Error(`Failed to list client AI features: ${error.message}`)
+  }
+
+  return (data || []) as Array<{ client_id: string; enabled: boolean }>
+}
+
+async function getAuthedUser(req: Request) {
+  const authHeader = req.headers.get('Authorization');
+  if (!authHeader) return null;
+
+  const authedClient = createClient(supabaseUrl, supabaseAnonKey, {
+    auth: { autoRefreshToken: false, persistSession: false },
+    global: { headers: { Authorization: authHeader } },
+  });
+
+  const { data, error } = await authedClient.auth.getUser();
+  if (error || !data?.user) return null;
+  return data.user;
+}
+
+async function assertClientManagementWriteAllowed(
+  req: Request,
+  operation: 'create' | 'update' | 'delete',
+): Promise<void> {
+  const authHeader = req.headers.get('Authorization');
+  const authedUser = await getAuthedUser(req);
+  if (!authHeader && !authedUser) {
+    // Keep compatibility with non-SSO flows where no bearer token exists.
+    return;
+  }
+  if (!authedUser) {
+    throw new Error('Unauthorized client management write request');
+  }
+
+  const { data: employee, error: employeeError } = await supabase
+    .from('employees')
+    .select('client_id, status')
+    .eq('user_id', authedUser.id)
+    .eq('status', true)
+    .limit(1)
+    .maybeSingle();
+
+  if (employeeError || !employee?.client_id) {
+    // Backoffice users are not represented in employees table.
+    const { data: backofficeUser, error: backofficeUserError } = await supabase
+      .from('backoffice_users')
+      .select('id')
+      .eq('email', authedUser.email || '')
+      .maybeSingle();
+
+    if (!backofficeUserError && backofficeUser?.id) {
+      return;
+    }
+
+    throw new Error('Employee context not found for write permission check');
+  }
+
+  const { data: userContext, error: contextError } = await supabase
+    .from('user_client_context')
+    .select('home_client_id, target_client_id, role_id')
+    .eq('user_id', authedUser.id)
+    .maybeSingle();
+
+  if (contextError) {
+    throw new Error(`Failed to read user client context: ${contextError.message}`);
+  }
+
+  // If context row is missing, assume unswitched home context.
+  const homeClientId = userContext?.home_client_id || employee.client_id;
+  const targetClientId = userContext?.target_client_id || homeClientId;
+  const isSwitchedContext = targetClientId !== homeClientId;
+
+  let roleCode: 'W/R' | 'R' = 'W/R';
+  if (isSwitchedContext) {
+    const { data: switchedRole, error: switchedRoleError } = await supabase
+      .from('client_roles')
+      .select('access_level')
+      .eq('id', userContext?.role_id || '')
+      .eq('active', true)
+      .maybeSingle();
+
+    if (switchedRoleError || !switchedRole) {
+      roleCode = 'R';
+    } else {
+      roleCode = switchedRole.access_level === 'R' ? 'R' : 'W/R';
+    }
+  } else {
+    const { data: homeClient, error: homeClientError } = await supabase
+      .from('clients')
+      .select('client_role_id')
+      .eq('id', homeClientId)
+      .single();
+
+    if (homeClientError || !homeClient) {
+      throw new Error('Failed to resolve client role for write permission check');
+    }
+    const { data: homeRole, error: homeRoleError } = await supabase
+      .from('client_roles')
+      .select('access_level')
+      .eq('id', homeClient.client_role_id || '')
+      .eq('active', true)
+      .maybeSingle();
+
+    if (homeRoleError || !homeRole) {
+      roleCode = 'R';
+    } else {
+      roleCode = homeRole.access_level === 'R' ? 'R' : 'W/R';
+    }
+  }
+
+  if (roleCode !== 'W/R') {
+    if (operation === 'delete') {
+      throw new Error('Delete permission is denied for this client role');
+    }
+    if (operation === 'create' || operation === 'update') {
+      throw new Error('Edit permission is denied for this client role');
+    }
+  }
+}
+
+function normalizeMappedClientIds(mappedClientIds: unknown): string[] {
+  if (!Array.isArray(mappedClientIds)) return [];
+  const normalizedIds = mappedClientIds
+    .filter((id): id is string => typeof id === 'string')
+    .map((id) => id.trim())
+    .filter((id) => id.length > 0);
+
+  return [...new Set(normalizedIds)];
+}
+
+function resolveIsHeadOffice(clientData: Record<string, unknown>): boolean {
+  if (typeof clientData.is_head_office === 'boolean') {
+    return clientData.is_head_office;
+  }
+  if (typeof clientData.isHeadOffice === 'boolean') {
+    return clientData.isHeadOffice;
+  }
+  return false;
+}
+
+function resolveMappedClientIds(clientData: Record<string, unknown>): string[] {
+  if (Array.isArray(clientData.mapped_client_ids)) {
+    return normalizeMappedClientIds(clientData.mapped_client_ids);
+  }
+  if (Array.isArray(clientData.mappedClientIds)) {
+    return normalizeMappedClientIds(clientData.mappedClientIds);
+  }
+  return [];
+}
+
+function validateHeadOfficeMappingInput(
+  isHeadOffice: boolean,
+  mappedClientIds: string[],
+  headOfficeId?: string,
+) {
+  if (!isHeadOffice) return;
+
+  if (REQUIRE_MAPPINGS_FOR_HEAD_OFFICE && mappedClientIds.length === 0) {
+    throw new Error('At least one mapped client is required when is_head_office is true');
+  }
+
+  if (headOfficeId && mappedClientIds.includes(headOfficeId)) {
+    throw new Error('Head office cannot be mapped to itself');
+  }
+}
+
+async function syncClientMappings(
+  headOfficeId: string,
+  isHeadOffice: boolean,
+  mappedClientIds: string[] | undefined,
+) {
+  if (!isHeadOffice) {
+    const { error: clearMappingsError } = await supabase
+      .from('client_mappings')
+      .delete()
+      .eq('head_office_id', headOfficeId);
+
+    if (clearMappingsError) {
+      throw new Error(`Failed to clear client mappings: ${clearMappingsError.message}`);
+    }
+    return;
+  }
+
+  const normalizedMappedClientIds = normalizeMappedClientIds(mappedClientIds ?? []);
+  validateHeadOfficeMappingInput(true, normalizedMappedClientIds, headOfficeId);
+
+  const { data: existingMappings, error: fetchMappingsError } = await supabase
+    .from('client_mappings')
+    .select('sub_client_id')
+    .eq('head_office_id', headOfficeId)
+    .eq('active', true);
+
+  if (fetchMappingsError) {
+    throw new Error(`Failed to fetch existing client mappings: ${fetchMappingsError.message}`);
+  }
+
+  const existingSubClientIds = new Set((existingMappings || []).map((mapping) => mapping.sub_client_id));
+  const targetSubClientIds = new Set(normalizedMappedClientIds);
+
+  const subClientIdsToAdd = normalizedMappedClientIds.filter((id) => !existingSubClientIds.has(id));
+  const subClientIdsToRemove = [...existingSubClientIds].filter((id) => !targetSubClientIds.has(id));
+
+  if (subClientIdsToRemove.length > 0) {
+    const { error: deleteMappingsError } = await supabase
+      .from('client_mappings')
+      .delete()
+      .eq('head_office_id', headOfficeId)
+      .in('sub_client_id', subClientIdsToRemove);
+
+    if (deleteMappingsError) {
+      throw new Error(`Failed to remove client mappings: ${deleteMappingsError.message}`);
+    }
+  }
+
+  if (subClientIdsToAdd.length > 0) {
+    const rowsToInsert = subClientIdsToAdd.map((subClientId) => ({
+      head_office_id: headOfficeId,
+      sub_client_id: subClientId,
+    }));
+
+    const { error: insertMappingsError } = await supabase
+      .from('client_mappings')
+      .insert(rowsToInsert);
+
+    if (insertMappingsError) {
+      throw new Error(`Failed to add client mappings: ${insertMappingsError.message}`);
+    }
+  }
+
+  // No per-mapping access-level persistence in this schema version.
+}
+
 serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders })
@@ -720,10 +1263,14 @@ serve(async (req) => {
     
     const { operation, client } = requestBody
     console.log('Client management operation:', operation)
-    console.log('Client data received:', {
+    console.log('Client data received:', client ? {
       ...client,
       logo: client.logo ? 'Logo data present' : 'No logo data'
-    })
+    } : null)
+
+    if (operation === 'create' || operation === 'update' || operation === 'delete') {
+      await assertClientManagementWriteAllowed(req, operation);
+    }
 
     switch (operation) {
       case 'create':
@@ -732,20 +1279,77 @@ serve(async (req) => {
         return await handleUpdateClient(client)
       case 'delete':
         return await handleDeleteClient(client)
+      case 'get-ai-feature': {
+        if (!client?.id) {
+          throw new Error('client.id is required for get-ai-feature')
+        }
+        const enabled = await getClientAiIncidentRecommendedActions(client.id)
+        return new Response(
+          JSON.stringify({ success: true, client_id: client.id, enabled }),
+          { headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
+        )
+      }
+      case 'list-ai-features': {
+        const clientIds = Array.isArray(requestBody?.clientIds) ? requestBody.clientIds : []
+        const rows = await listClientAiIncidentRecommendedActions(clientIds)
+        return new Response(
+          JSON.stringify({ success: true, rows }),
+          { headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
+        )
+      }
       default:
         throw new Error(`Unknown operation: ${operation}`)
     }
   } catch (error) {
     console.error('Error in client-management function:', error)
+    const isPermissionError =
+      (error?.message || '').includes('not permitted') ||
+      (error?.message || '').includes('permission is denied')
     return new Response(
       JSON.stringify({ error: error.message }),
       { 
-        status: 500,
+        status: isPermissionError ? 403 : 500,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' }
       }
     )
   }
 })
+
+// Copies Child Audit master templates from backoffice_* tables into the per-client
+// child_audit_* tables, stamped with the new client's id. Idempotent via upsert
+// ignoreDuplicates. Check types are inserted first to satisfy the FK on look_up.
+// NOTE: the call site in handleCreateClient is intentionally commented out — new
+// clients get their template via the explicit "Sync" flow on /backoffice/child-audit
+// (sync-child-audit-template edge function), not automatically on client create.
+async function seedChildAuditForClient(clientId: string) {
+  const { data: checkTypes, error: ctErr } = await supabase
+    .from('backoffice_child_audit_check_type')
+    .select('type, key, alt_definition, active, attachements, order')
+    .eq('active', true);
+  if (ctErr) throw ctErr;
+
+  if (checkTypes && checkTypes.length > 0) {
+    const ctRows = checkTypes.map((r: Record<string, unknown>) => ({ ...r, client_id: clientId }));
+    const { error } = await supabase
+      .from('child_audit_check_type')
+      .upsert(ctRows, { onConflict: 'client_id,key', ignoreDuplicates: true });
+    if (error) throw error;
+  }
+
+  const { data: lookups, error: luErr } = await supabase
+    .from('backoffice_child_audit_look_up')
+    .select('item_group, type, label, active, definition')
+    .eq('active', true);
+  if (luErr) throw luErr;
+
+  if (lookups && lookups.length > 0) {
+    const luRows = lookups.map((r: Record<string, unknown>) => ({ ...r, client_id: clientId }));
+    const { error } = await supabase
+      .from('child_audit_look_up')
+      .upsert(luRows, { onConflict: 'client_id,type,item_group,label', ignoreDuplicates: true });
+    if (error) throw error;
+  }
+}
 
 async function handleCreateClient(clientData: any) {
   console.log('Creating client with data:', {
@@ -756,10 +1360,14 @@ async function handleCreateClient(clientData: any) {
   let clientId: string | null = null;
   
   try {
-    const { modules, superAdminEmail, clientTypeId, logo, ...clientInfo } = clientData;
-    
+    const { modules, superAdminEmail, clientTypeId, logo, whitelistedIPs, aiFeatureIncidentRecommendedActions, ...clientInfo } = clientData;
+    const isHeadOffice = resolveIsHeadOffice(clientData);
+    const mappedClientIds = resolveMappedClientIds(clientData);
+    const incidentAiEnabled = aiFeatureIncidentRecommendedActions !== false;
+
     // Generate a new UUID for the client
     clientId = crypto.randomUUID();
+    validateHeadOfficeMappingInput(isHeadOffice, mappedClientIds, clientId);
     
     console.log('Logo data check:', {
       logoExists: !!logo,
@@ -793,9 +1401,10 @@ async function handleCreateClient(clientData: any) {
       allowed_domains: Array.isArray(clientInfo.allowedDomains) ? clientInfo.allowedDomains.join(',') : null,
       super_admin_allowed_domain: Array.isArray(clientInfo.superAdminAllowedDomains) ? clientInfo.superAdminAllowedDomains.join(',') : null,
       auth_providers: clientInfo.authProviders ? JSON.stringify(clientInfo.authProviders) : null,
-      client_type_id: clientTypeId || null,
-      client_logo: clientLogoUrl || null,
-      logo: clientLogoUrl || null, // Update both logo columns with the same URL
+      client_type_id: clientTypeId,
+      client_logo: clientLogoUrl, // Store path: client-logos/{clientId}/logo.{ext}
+      logo: clientLogoUrl, // Store path: client-logos/{clientId}/logo.{ext}
+      is_head_office: isHeadOffice,
       creation_date: new Date().toISOString()
     };
     
@@ -812,6 +1421,40 @@ async function handleCreateClient(clientData: any) {
     }
     
     console.log('Client record inserted successfully:', insertedClient.id);
+
+    // Child Audit auto-seed on client create — intentionally disabled.
+    // SaaS admins seed new clients on-demand via /backoffice/child-audit
+    // (sync-child-audit-template edge function). Uncomment to opt back in.
+    // try {
+    //   await seedChildAuditForClient(clientId);
+    //   console.log('Child Audit templates seeded for client:', clientId);
+    // } catch (seedErr) {
+    //   console.error('Error seeding Child Audit templates for client:', seedErr);
+    //   await rollbackClientCreation(clientId);
+    //   throw new Error(`Failed to seed Child Audit templates: ${seedErr.message}`);
+    // }
+
+    if (isHeadOffice || mappedClientIds.length > 0) {
+      try {
+        await syncClientMappings(
+          clientId,
+          isHeadOffice,
+          mappedClientIds,
+        );
+      } catch (mappingsError) {
+        console.error('Error syncing client mappings during create:', mappingsError);
+        await rollbackClientCreation(clientId);
+        throw new Error(`Failed to save client mappings: ${mappingsError.message}`);
+      }
+    }
+
+    try {
+      await upsertClientAiIncidentRecommendedActions(clientId, incidentAiEnabled);
+    } catch (aiErr) {
+      console.error('Error upserting client AI feature:', aiErr);
+      await rollbackClientCreation(clientId);
+      throw new Error(`Failed to save AI feature settings: ${aiErr.message}`);
+    }
     
     // Validate and create super admin employee if email provided
     if (superAdminEmail) {
@@ -847,6 +1490,23 @@ async function handleCreateClient(clientData: any) {
       }
     }
     
+    // Process IP whitelist - client now exists in database
+    if (whitelistedIPs && whitelistedIPs.length > 0) {
+      console.log('Processing IP whitelist for newly created client...');
+      try {
+        const ipSuccess = await processIPWhitelist(clientId, whitelistedIPs);
+        if (!ipSuccess) {
+          throw new Error('Failed to process IP whitelist');
+        }
+        console.log('IP whitelist processed successfully');
+      } catch (ipError) {
+        console.error('Error processing IP whitelist:', ipError);
+        // Rollback client creation
+        await rollbackClientCreation(clientId);
+        throw new Error(`Failed to process IP whitelist: ${ipError.message}`);
+      }
+    }
+    
     return new Response(
       JSON.stringify({ success: true, client_id: clientId, client_logo_url: clientLogoUrl }),
       { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -871,12 +1531,73 @@ async function handleCreateClient(clientData: any) {
 async function handleUpdateClient(clientData: any) {
   console.log('Updating client with data:', {
     ...clientData,
-    logo: clientData.logo ? 'Logo data present' : 'No logo data'
+    logo: clientData.logo ? 'Logo data present' : 'No logo data',
+    whitelistedIPs: clientData.whitelistedIPs
   });
   
   try {
-    const { id: clientId, modules, superAdminEmail, clientTypeId, logo, ...clientInfo } = clientData;
-    
+    const { id: clientId, modules, superAdminEmail, secondarySuperAdminEmails, clientTypeId, logo, whitelistedIPs, aiFeatureIncidentRecommendedActions, ...clientInfo } = clientData;
+    const isHeadOfficeProvided = typeof clientData.is_head_office === 'boolean' || typeof clientData.isHeadOffice === 'boolean';
+    const mappedClientIdsProvided = Array.isArray(clientData.mapped_client_ids) || Array.isArray(clientData.mappedClientIds);
+    const requestedIsHeadOffice = resolveIsHeadOffice(clientData);
+    const requestedMappedClientIds = resolveMappedClientIds(clientData);
+
+    // ---- Pre-flight: validate secondary super admin emails BEFORE any writes ----
+    // A secondary super admin must be a brand new person for this client. Promoting an
+    // existing employee is not allowed. This runs here, ahead of the logo upload and the
+    // clients row update, because the update path has no rollback — rejecting later would
+    // leave a partially-written client.
+    if (Array.isArray(secondarySuperAdminEmails)) {
+      const normalise = (value: unknown) => String(value ?? '').trim().toLowerCase();
+
+      const desiredSecondaries = Array.from(
+        new Set(secondarySuperAdminEmails.map(normalise).filter((e: string) => e.length > 0))
+      );
+
+      if (desiredSecondaries.length > 0) {
+        const { data: existingEmployees, error: employeeLookupError } = await supabase
+          .from('employees')
+          .select('id, email, is_super_admin, is_secondary_super_admin')
+          .eq('client_id', clientId);
+
+        if (employeeLookupError) {
+          console.error('Error loading employees for secondary super admin validation:', employeeLookupError);
+          throw new Error(`Failed to validate secondary super admins: ${employeeLookupError.message}`);
+        }
+
+        // Compare on normalised emails — rows are stored as typed, so a plain equality
+        // check would let a differently-cased duplicate through.
+        const employeeByEmail = new Map(
+          (existingEmployees || []).map((row: any) => [normalise(row.email), row])
+        );
+        const primaryEmail = normalise(superAdminEmail);
+
+        for (const email of desiredSecondaries) {
+          if (primaryEmail && email === primaryEmail) {
+            return new Response(
+              JSON.stringify({
+                error: 'SECONDARY_ADMIN_INVALID',
+                message: `${email} is already the Super Admin for this client and cannot also be a secondary super admin.`,
+              }),
+              { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+            );
+          }
+
+          const existing: any = employeeByEmail.get(email);
+          // Already a secondary → unchanged echo-back on save, which must stay a no-op.
+          if (!existing || existing.is_secondary_super_admin === true) continue;
+
+          return new Response(
+            JSON.stringify({
+              error: 'SECONDARY_ADMIN_INVALID',
+              message: `${email} already belongs to an employee of this client and cannot be added as a secondary super admin.`,
+            }),
+            { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+          );
+        }
+      }
+    }
+
     console.log('Logo data check:', {
       logoExists: !!logo,
       logoType: typeof logo,
@@ -914,15 +1635,43 @@ async function handleUpdateClient(clientData: any) {
     if (clientInfo.authProviders !== undefined) {
       updateData.auth_providers = JSON.stringify(clientInfo.authProviders);
     }
+    if (isHeadOfficeProvided) {
+      updateData.is_head_office = requestedIsHeadOffice;
+    }
     // if (clientInfo.website !== undefined) updateData.website = clientInfo.website;
     
     if (clientTypeId) {
+      const { data: existingClient, error: existingClientError } = await supabase
+        .from('clients')
+        .select('client_type_id')
+        .eq('id', clientId)
+        .single();
+
+      if (existingClientError) throw new Error(`Failed to fetch existing client: ${existingClientError.message}`);
+
+      if (existingClient?.client_type_id !== clientTypeId) {
+        // Block type change if client already has incidents
+        const { count: incidentCount, error: incidentCheckError } = await supabase
+          .from('incidents')
+          .select('id', { count: 'exact', head: true })
+          .eq('client_id', clientId);
+
+        if (incidentCheckError) throw new Error(`Failed to check incidents: ${incidentCheckError.message}`);
+
+        if (incidentCount && incidentCount > 0) {
+          return new Response(
+            JSON.stringify({ error: 'CLIENT_TYPE_LOCKED', message: 'Client type cannot be changed because incidents have already been created for this client.' }),
+            { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+          );
+        }
+      }
+
       updateData.client_type_id = clientTypeId;
     }
     
     if (clientLogoUrl) {
-      updateData.client_logo = clientLogoUrl;
-      updateData.logo = clientLogoUrl; // Update both logo columns with the same URL
+      updateData.client_logo = clientLogoUrl; // Store path: client-logos/{clientId}/logo.{ext}
+      updateData.logo = clientLogoUrl; // Store path: client-logos/{clientId}/logo.{ext}
     }
     
     // Update client record with all the new data
@@ -937,6 +1686,31 @@ async function handleUpdateClient(clientData: any) {
       throw new Error(`Failed to update client record: ${updateError.message}`);
     } else {
       console.log('Successfully updated client record');
+    }
+
+    if (isHeadOfficeProvided || mappedClientIdsProvided) {
+      let effectiveIsHeadOffice = requestedIsHeadOffice;
+
+      if (!isHeadOfficeProvided && mappedClientIdsProvided) {
+        const { data: existingClient, error: clientLookupError } = await supabase
+          .from('clients')
+          .select('is_head_office')
+          .eq('id', clientId)
+          .single();
+
+        if (clientLookupError) {
+          throw new Error(`Failed to resolve current head office status: ${clientLookupError.message}`);
+        }
+
+        effectiveIsHeadOffice = existingClient.is_head_office;
+      }
+
+      validateHeadOfficeMappingInput(effectiveIsHeadOffice, requestedMappedClientIds, clientId);
+      await syncClientMappings(
+        clientId,
+        effectiveIsHeadOffice,
+        requestedMappedClientIds,
+      );
     }
     
     // Process module access with isCreation flag set to false (default)
@@ -953,6 +1727,45 @@ async function handleUpdateClient(clientData: any) {
       if (!employee) {
         console.error('Failed to update super admin employee');
       }
+    }
+
+    // Reconcile secondary super admins against the incoming list — promotes
+    // newly added emails, demotes ones no longer present, leaves the rest.
+    if (Array.isArray(secondarySuperAdminEmails)) {
+      await syncSecondarySuperAdminEmployees(clientId, secondarySuperAdminEmails);
+    }
+
+    // Process IP whitelist - always process if whitelistedIPs is provided (even if empty array)
+    // Empty array means deactivate all IPs, undefined/null means don't change IPs
+    // Check for both undefined and null to be safe
+    if (whitelistedIPs !== undefined && whitelistedIPs !== null) {
+      console.log('Processing IP whitelist for client update...', {
+        clientId,
+        whitelistedIPs,
+        whitelistedIPsType: typeof whitelistedIPs,
+        whitelistedIPsIsArray: Array.isArray(whitelistedIPs),
+        whitelistedIPsLength: Array.isArray(whitelistedIPs) ? whitelistedIPs.length : 'not an array',
+        whitelistedIPsStringified: JSON.stringify(whitelistedIPs)
+      });
+      const ipArray = Array.isArray(whitelistedIPs) ? whitelistedIPs : [];
+      const ipSuccess = await processIPWhitelist(clientId, ipArray);
+      if (!ipSuccess) {
+        throw new Error('Failed to process IP whitelist');
+      }
+      console.log('IP whitelist processed successfully');
+    } else {
+      console.log('whitelistedIPs is undefined or null, skipping IP whitelist update', {
+        whitelistedIPs,
+        isUndefined: whitelistedIPs === undefined,
+        isNull: whitelistedIPs === null
+      });
+    }
+
+    if (aiFeatureIncidentRecommendedActions !== undefined) {
+      await upsertClientAiIncidentRecommendedActions(
+        clientId,
+        aiFeatureIncidentRecommendedActions !== false,
+      );
     }
     
     return new Response(

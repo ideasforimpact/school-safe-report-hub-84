@@ -1,10 +1,59 @@
 import { notificationService } from './notificationService';
-import { 
-  IncidentNotificationData, 
+import {
+  IncidentNotificationData,
   NotificationData,
-  NotificationType 
+  NotificationType
 } from '@/types/notification';
-import { Incident } from '@/types/incident';
+import { formatEmployeeName } from './formatHelpers';
+import { supabase } from '@/integrations/supabase/client';
+
+// The 4 incident notification types reachable from create/edit/close/reopen flows
+// are queued via the fetch-incidents edge function (operation: 'queue_notification'),
+// which does the same notification_rules skip-check + template render + email_queue/
+// notification_logs writes server-side instead of as direct REST calls from here.
+// incident_reminder_10_days is cron-triggered, not part of these flows, and still
+// goes through the shared client-side notificationService below.
+async function queueIncidentNotificationViaEdgeFunction(
+  notificationData: NotificationData,
+  currentEmployeeData?: Record<string, unknown>
+): Promise<boolean> {
+  try {
+    const { data, error } = await supabase.functions.invoke('fetch-incidents', {
+      body: {
+        operation: 'queue_notification',
+        clientId: notificationData.clientId,
+        notificationType: notificationData.type,
+        recipientId: notificationData.recipientId,
+        recipientEmail: notificationData.recipientEmail,
+        recipientName: notificationData.recipientName,
+        notificationPriority: notificationData.priority,
+        notificationVariables: notificationData.variables,
+        notificationMetadata: notificationData.metadata,
+        actionById: currentEmployeeData?.id,
+      },
+    });
+
+    if (error) throw error;
+    if (!data?.success) throw new Error('Failed to queue notification');
+
+    return data.skipped ? false : Boolean(data.delivered);
+  } catch (error) {
+    console.error('Error queueing incident notification via edge function:', error);
+    return false;
+  }
+}
+
+// Database-row shape for incidents (snake_case, as returned by Supabase)
+interface IncidentRow {
+  id: string;
+  ticket_id: string;
+  client_id: string;
+  description?: string;
+  created_at: string;
+  assigned_to?: string;
+  created_by?: string;
+  [key: string]: unknown;
+}
 
 // Define the Employee interface based on the database structure
 interface Employee {
@@ -30,10 +79,11 @@ export class IncidentNotificationService {
   /**
    * Queue incident assigned notification
    */
-  async queueIncidentAssignedNotification(incident: any, assignedEmployee: Employee, currentEmployeeData?: any): Promise<boolean> {
+  async queueIncidentAssignedNotification(incident: IncidentRow, assignedEmployee: Employee, currentEmployeeData?: Record<string, unknown>): Promise<boolean> {
     try {
-      // Validate required employee data
-      if (!assignedEmployee?.id || !assignedEmployee?.email || !assignedEmployee?.first_name || !assignedEmployee?.last_name) {
+      // Validate required employee data — only id + email are required for delivery.
+      // first_name / last_name may legitimately be empty for shared / single-name accounts.
+      if (!assignedEmployee?.id || !assignedEmployee?.email) {
         console.error('Invalid assigned employee data:', assignedEmployee);
         return false;
       }
@@ -44,16 +94,18 @@ export class IncidentNotificationService {
         return false;
       }
 
+      const displayName = formatEmployeeName(assignedEmployee);
+
       const notificationData: NotificationData = {
         module: 'incident',
         type: 'incident_assigned' as NotificationType,
         recipientId: assignedEmployee.id,
         recipientEmail: assignedEmployee.email,
-        recipientName: `${assignedEmployee.first_name} ${assignedEmployee.last_name}`,
+        recipientName: displayName,
         clientId: incident.client_id,
         priority: 'medium',
         variables: {
-          User_Name: `${assignedEmployee.first_name} ${assignedEmployee.last_name}`,
+          User_Name: displayName,
           Incident_ID: incident.ticket_id,
           Incident_Title: incident.description || 'No description provided',
           Reported_Date: new Date(incident.created_at).toLocaleDateString('en-US', {
@@ -81,7 +133,7 @@ export class IncidentNotificationService {
         recipientEmail: assignedEmployee.email
       });
 
-      return await notificationService.queueNotification(notificationData, currentEmployeeData);
+      return await queueIncidentNotificationViaEdgeFunction(notificationData, currentEmployeeData);
     } catch (error) {
       console.error('Error queueing incident assigned notification:', error);
       return false;
@@ -92,31 +144,37 @@ export class IncidentNotificationService {
    * Queue incident updated notification
    */
   async queueIncidentUpdatedNotification(
-    incident: any, 
-    updatedBy: Employee, 
+    incident: IncidentRow,
+    updatedBy: Employee,
     updateNotes?: string,
-    currentEmployeeData?: any
+    currentEmployeeData?: Record<string, unknown>,
+    preloadedAssignee?: Employee | null
   ): Promise<boolean> {
     try {
-      const assignedEmployee = await this.getEmployeeById(incident.assigned_to);
+      const assignedEmployee = preloadedAssignee !== undefined
+        ? preloadedAssignee
+        : await this.getEmployeeById(incident.assigned_to);
       if (!assignedEmployee) {
         console.error('Assigned employee not found for incident:', incident.id);
         return false;
       }
+
+      const recipientDisplayName = formatEmployeeName(assignedEmployee);
+      const actorDisplayName = formatEmployeeName(updatedBy);
 
       const notificationData: NotificationData = {
         module: 'incident',
         type: 'incident_updated' as NotificationType,
         recipientId: assignedEmployee.id,
         recipientEmail: assignedEmployee.email,
-        recipientName: `${assignedEmployee.first_name} ${assignedEmployee.last_name}`,
+        recipientName: recipientDisplayName,
         clientId: incident.client_id,
         priority: 'medium',
         variables: {
-          User_Name: `${assignedEmployee.first_name} ${assignedEmployee.last_name}`,
+          User_Name: recipientDisplayName,
           Incident_ID: incident.ticket_id,
           Incident_Title: incident.description,
-          Updated_By: `${updatedBy.first_name} ${updatedBy.last_name}`,
+          Updated_By: actorDisplayName,
           Update_Notes: updateNotes || 'Incident has been updated',
           Incident_URL: `${this.getBaseUrl()}/incidents/${incident.id}`,
           created_by: incident.created_by,
@@ -129,7 +187,7 @@ export class IncidentNotificationService {
         }
       };
 
-      return await notificationService.queueNotification(notificationData, currentEmployeeData);
+      return await queueIncidentNotificationViaEdgeFunction(notificationData, currentEmployeeData);
     } catch (error) {
       console.error('Error queueing incident updated notification:', error);
       return false;
@@ -140,9 +198,9 @@ export class IncidentNotificationService {
    * Queue incident closed notification
    */
   async queueIncidentClosedNotification(
-    incident: any, 
+    incident: IncidentRow,
     closedBy: Employee,
-    currentEmployeeData?: any
+    currentEmployeeData?: Record<string, unknown>
   ): Promise<boolean> {
     try {
       const assignedEmployee = await this.getEmployeeById(incident.assigned_to);
@@ -151,19 +209,22 @@ export class IncidentNotificationService {
         return false;
       }
 
+      const recipientDisplayName = formatEmployeeName(assignedEmployee);
+      const actorDisplayName = formatEmployeeName(closedBy);
+
       const notificationData: NotificationData = {
         module: 'incident',
         type: 'incident_closed' as NotificationType,
         recipientId: assignedEmployee.id,
         recipientEmail: assignedEmployee.email,
-        recipientName: `${assignedEmployee.first_name} ${assignedEmployee.last_name}`,
+        recipientName: recipientDisplayName,
         clientId: incident.client_id,
         priority: 'medium',
         variables: {
-          User_Name: `${assignedEmployee.first_name} ${assignedEmployee.last_name}`,
+          User_Name: recipientDisplayName,
           Incident_ID: incident.ticket_id,
           Incident_Title: incident.description,
-          Closed_By: `${closedBy.first_name} ${closedBy.last_name}`,
+          Closed_By: actorDisplayName,
           Closed_Date: new Date().toLocaleDateString('en-US', {
             year: 'numeric',
             month: 'short',
@@ -182,7 +243,7 @@ export class IncidentNotificationService {
         }
       };
 
-      return await notificationService.queueNotification(notificationData, currentEmployeeData);
+      return await queueIncidentNotificationViaEdgeFunction(notificationData, currentEmployeeData);
     } catch (error) {
       console.error('Error queueing incident closed notification:', error);
       return false;
@@ -193,31 +254,38 @@ export class IncidentNotificationService {
    * Queue incident reopened notification
    */
   async queueIncidentReopenedNotification(
-    incident: any, 
-    reopenedBy: Employee, 
+    incident: IncidentRow,
+    reopenedBy: Employee,
     reopenReason?: string,
-    currentEmployeeData?: any
+    currentEmployeeData?: Record<string, unknown>,
+    // Callers that already have the assigned employee's details (e.g. the
+    // reopen-incident edge function now returns it inline) can pass it here
+    // to skip the DB lookup below.
+    assignedEmployeeOverride?: Employee | null
   ): Promise<boolean> {
     try {
-      const assignedEmployee = await this.getEmployeeById(incident.assigned_to);
+      const assignedEmployee = assignedEmployeeOverride ?? await this.getEmployeeById(incident.assigned_to);
       if (!assignedEmployee) {
         console.error('Assigned employee not found for incident:', incident.id);
         return false;
       }
+
+      const recipientDisplayName = formatEmployeeName(assignedEmployee);
+      const actorDisplayName = formatEmployeeName(reopenedBy);
 
       const notificationData: NotificationData = {
         module: 'incident',
         type: 'incident_reopened' as NotificationType,
         recipientId: assignedEmployee.id,
         recipientEmail: assignedEmployee.email,
-        recipientName: `${assignedEmployee.first_name} ${assignedEmployee.last_name}`,
+        recipientName: recipientDisplayName,
         clientId: incident.client_id,
         priority: 'high',
         variables: {
-          User_Name: `${assignedEmployee.first_name} ${assignedEmployee.last_name}`,
+          User_Name: recipientDisplayName,
           Incident_ID: incident.ticket_id,
           Incident_Title: incident.description,
-          Reopened_By: `${reopenedBy.first_name} ${reopenedBy.last_name}`,
+          Reopened_By: actorDisplayName,
           Reopen_Reason: reopenReason || 'Incident has been reopened',
           Incident_URL: `${this.getBaseUrl()}/incidents/${incident.id}`,
           created_by: incident.created_by,
@@ -230,7 +298,7 @@ export class IncidentNotificationService {
         }
       };
 
-      return await notificationService.queueNotification(notificationData, currentEmployeeData);
+      return await queueIncidentNotificationViaEdgeFunction(notificationData, currentEmployeeData);
     } catch (error) {
       console.error('Error queueing incident reopened notification:', error);
       return false;
@@ -241,21 +309,23 @@ export class IncidentNotificationService {
    * Queue incident reminder notification (for incidents open > 10 days)
    */
   async queueIncidentReminderNotification(
-    incident: any, 
+    incident: IncidentRow,
     assignedEmployee: Employee,
-    currentEmployeeData?: any
+    currentEmployeeData?: Record<string, unknown>
   ): Promise<boolean> {
     try {
+      const recipientDisplayName = formatEmployeeName(assignedEmployee);
+
       const notificationData: NotificationData = {
         module: 'incident',
         type: 'incident_reminder' as NotificationType,
         recipientId: assignedEmployee.id,
         recipientEmail: assignedEmployee.email,
-        recipientName: `${assignedEmployee.first_name} ${assignedEmployee.last_name}`,
+        recipientName: recipientDisplayName,
         clientId: incident.client_id,
         priority: 'high',
         variables: {
-          User_Name: `${assignedEmployee.first_name} ${assignedEmployee.last_name}`,
+          User_Name: recipientDisplayName,
           Incident_ID: incident.ticket_id,
           Incident_Title: incident.description,
           Reported_Date: new Date(incident.created_at).toLocaleDateString('en-US', {
@@ -285,7 +355,7 @@ export class IncidentNotificationService {
   /**
    * Get incident recipients (assigned employee and reporter)
    */
-  private async getIncidentRecipients(incident: any): Promise<Employee[]> {
+  private async getIncidentRecipients(incident: IncidentRow): Promise<Employee[]> {
     const recipients: Employee[] = [];
 
     try {
@@ -353,23 +423,23 @@ export class IncidentNotificationService {
   }
 
   // Legacy methods for backward compatibility
-  async sendIncidentAssignedNotification(incident: any, assignedEmployee: Employee, currentEmployeeData?: any): Promise<boolean> {
+  async sendIncidentAssignedNotification(incident: IncidentRow, assignedEmployee: Employee, currentEmployeeData?: Record<string, unknown>): Promise<boolean> {
     return this.queueIncidentAssignedNotification(incident, assignedEmployee, currentEmployeeData);
   }
 
-  async sendIncidentUpdatedNotification(incident: any, updatedBy: Employee, updateNotes?: string, currentEmployeeData?: any): Promise<boolean> {
+  async sendIncidentUpdatedNotification(incident: IncidentRow, updatedBy: Employee, updateNotes?: string, currentEmployeeData?: Record<string, unknown>): Promise<boolean> {
     return this.queueIncidentUpdatedNotification(incident, updatedBy, updateNotes, currentEmployeeData);
   }
 
-  async sendIncidentClosedNotification(incident: any, closedBy: Employee, currentEmployeeData?: any): Promise<boolean> {
+  async sendIncidentClosedNotification(incident: IncidentRow, closedBy: Employee, currentEmployeeData?: Record<string, unknown>): Promise<boolean> {
     return this.queueIncidentClosedNotification(incident, closedBy, currentEmployeeData);
   }
 
-  async sendIncidentReopenedNotification(incident: any, reopenedBy: Employee, reopenReason?: string, currentEmployeeData?: any): Promise<boolean> {
+  async sendIncidentReopenedNotification(incident: IncidentRow, reopenedBy: Employee, reopenReason?: string, currentEmployeeData?: Record<string, unknown>): Promise<boolean> {
     return this.queueIncidentReopenedNotification(incident, reopenedBy, reopenReason, currentEmployeeData);
   }
 
-  async sendIncidentReminderNotification(incident: any, assignedEmployee: Employee, currentEmployeeData?: any): Promise<boolean> {
+  async sendIncidentReminderNotification(incident: IncidentRow, assignedEmployee: Employee, currentEmployeeData?: Record<string, unknown>): Promise<boolean> {
     return this.queueIncidentReminderNotification(incident, assignedEmployee, currentEmployeeData);
   }
 }

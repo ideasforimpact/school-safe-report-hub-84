@@ -15,6 +15,7 @@ export const optimizedIncidentService = {
           date,
           created_at,
           updated_at,
+          recommended_action,
           incident_report_types!type_id(id, name),
           incident_categories!category_id(id, name),
           incident_subcategories!subcategory_id(id, name),
@@ -38,7 +39,7 @@ export const optimizedIncidentService = {
       }
 
       // Transform the joined data to match our IncidentRecord interface
-      const transformedIncidents: IncidentRecord[] = incidents.map((inc: any) => ({
+      const transformedIncidents: IncidentRecord[] = incidents.map((inc: Record<string, unknown>) => ({
         id: inc.id,
         ticket_id: inc.ticket_id,
         type: inc.incident_report_types?.name || 'Unknown',

@@ -1,32 +1,62 @@
 
 import { useMemo } from 'react';
 import { ClientFormData } from './useClientManagement';
+import {
+  isValidEmail,
+  isValidClientName,
+  isValidContactPerson,
+  isValidClientFormPhone,
+} from '@/services/employee/utils/employeeValidationUtils';
 
 export const useStepValidation = (formData: ClientFormData) => {
-  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-  const isValidEmail = (email?: string) => !!email && emailRegex.test(email);
-  const isValidPhone = (phone?: string) => !!phone && /[0-9+()\-\s]{7,20}/.test(phone);
+  const hasValidClientName = useMemo(() => isValidClientName(formData.name), [formData.name]);
+  const hasValidContactPerson = useMemo(() => isValidContactPerson(formData.contactPerson), [formData.contactPerson]);
 
+  const hasValidPhone = useMemo(() => isValidClientFormPhone(formData.phone), [formData.phone]);
   const validateStep1 = useMemo(() => {
-    // Presence-only validation for smoother UX on step navigation
-    const hasRequired = !!(
-      formData.name &&
-      formData.email &&
-      formData.contactPerson &&
-      formData.phone &&
-      formData.superAdminEmail &&
-      formData.clientTypeId &&
-      formData.institutionType
-    );
-    return hasRequired;
-  }, [
+  const hasRequired =
+    !!formData.email &&
+    !!formData.name &&
+    !!formData.contactPerson &&
+    !!formData.phone &&
+    !!formData.clientTypeId &&
+    !!formData.institutionType;
+
+    // Use !== true (not === false) so an untouched, already-valid primary
+    // email (e.g. prefilled on Edit and never retyped) doesn't block
+    // progress just because the debounced existence-check never ran for
+    // it. The edge function re-validates uniqueness server-side regardless.
+    const hasValidSuperAdminEmail =
+      isValidEmail(formData.superAdminEmail) &&
+      formData.superAdminEmailExists !== true;
+
+  const hasValidHeadOfficeMapping =
+    formData.isHeadOffice !== true ||
+    ((formData.mappedClientIds?.length || 0) > 0);
+
+  // Secondary super admins must not clash with the primary or with an existing
+  // employee of this client; BasicInfoTab sets this flag when either is true.
+  const hasValidSecondarySuperAdmins =
+    formData.secondarySuperAdminEmailInvalid !== true;
+
+  return hasRequired && hasValidSuperAdminEmail && hasValidClientName
+  && hasValidContactPerson && hasValidPhone && hasValidHeadOfficeMapping
+  && hasValidSecondarySuperAdmins;
+}, [
     formData.name,
     formData.email,
     formData.contactPerson,
     formData.phone,
     formData.superAdminEmail,
+    formData.secondarySuperAdminEmailInvalid,
     formData.clientTypeId,
-    formData.institutionType
+    formData.superAdminEmailExists,
+    formData.institutionType,
+    formData.isHeadOffice,
+    formData.mappedClientIds,
+    hasValidClientName,
+    hasValidContactPerson,
+    hasValidPhone
   ]);
 
   const validateStep2 = useMemo(() => {

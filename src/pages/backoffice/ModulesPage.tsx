@@ -1,5 +1,5 @@
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import Layout from '@/components/layout/Layout';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -11,6 +11,7 @@ import { Settings, Edit, Trash2, Search, Filter, X } from 'lucide-react';
 import { supabase } from '@/integrations/supabase/client';
 import { useToast } from '@/hooks/use-toast';
 import CreateModuleDialog from '@/components/modules/CreateModuleDialog';
+import { ConfirmationDialog } from '@/components/ui/confirmation-dialog';
 
 interface Module {
   id: string;
@@ -31,18 +32,14 @@ const ModulesPage = () => {
   const [searchTerm, setSearchTerm] = useState('');
   const [levelFilter, setLevelFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [selectedModule, setSelectedModule] = useState<Module | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const { toast } = useToast();
 
-  useEffect(() => {
-    fetchModules();
-  }, []);
-
-  useEffect(() => {
-    applyFilters();
-  }, [modules, searchTerm, levelFilter, statusFilter]);
-
-  const fetchModules = async () => {
+  const fetchModules = useCallback(async () => {
     try {
       setLoading(true);
       // Fetch all modules initially, not just backoffice
@@ -72,9 +69,9 @@ const ModulesPage = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [toast]);
 
-  const applyFilters = () => {
+  const applyFilters = useCallback(() => {
     let filtered = [...modules];
 
     // Apply search filter
@@ -98,7 +95,15 @@ const ModulesPage = () => {
     }
 
     setFilteredModules(filtered);
-  };
+  }, [modules, searchTerm, levelFilter, statusFilter]);
+
+  useEffect(() => {
+    fetchModules();
+  }, [fetchModules]);
+
+  useEffect(() => {
+    applyFilters();
+  }, [applyFilters]);
 
   const clearFilters = () => {
     setSearchTerm('');
@@ -111,52 +116,59 @@ const ModulesPage = () => {
     // The edit functionality will be handled by the CreateModuleDialog component
   };
 
-  const handleDelete = async (moduleId: string) => {
-    if (!confirm('Are you sure you want to delete this module?')) {
-      return;
-    }
+  const openDeleteDialog = (module: Module) => {
+    setSelectedModule(module);
+    setDeleteError(null);
+    setDeleteDialogOpen(true);
+  };
 
+  const handleConfirmDelete = async () => {
+    if (!selectedModule) return;
+    setDeleting(true);
+    setDeleteError(null);
     try {
-      const { error } = await supabase
-        .from('modules')
-        .delete()
-        .eq('id', moduleId);
+      // Call the edge function to delete module and all related entries
+      const { data, error } = await supabase.functions.invoke('delete-module', {
+        body: { moduleId: selectedModule.id }
+      });
 
       if (error) {
-        console.error('Error deleting module:', error);
-        toast({
-          title: "Error",
-          description: "Failed to delete module",
-          variant: "destructive",
-        });
-        return;
+        throw new Error(error.message || 'Failed to delete module');
+      }
+
+      if (data && !data.success) {
+        throw new Error(data.error || 'Failed to delete module');
       }
 
       toast({
-        title: "Success",
-        description: "Module deleted successfully",
+        title: 'Success',
+        description: data?.message || 'Module and all related assignments deleted successfully',
       });
       
-      // Refresh the modules list
+      setDeleteDialogOpen(false);
+      setSelectedModule(null);
       fetchModules();
-    } catch (error) {
-      console.error('Error deleting module:', error);
-      toast({
-        title: "Error",
-        description: "Failed to delete module",
-        variant: "destructive",
-      });
+    } catch (err) {
+      console.error('Error deleting module:', err);
+      setDeleteError(err instanceof Error ? err.message : 'Failed to delete module. Please try again.');
+    } finally {
+      setDeleting(false);
     }
   };
 
   // Get unique levels for filter dropdown
   const uniqueLevels = [...new Set(modules.map(module => module.level))].sort();
 
-  const hasActiveFilters = searchTerm || levelFilter !== 'all' || statusFilter !== 'all';
+  const activeFilterCount = [
+    searchTerm,
+    levelFilter !== 'all' ? levelFilter : '',
+    statusFilter !== 'all' ? statusFilter : '',
+  ].filter(Boolean).length;
+  const hasActiveFilters = activeFilterCount > 0;
 
   return (
     <Layout>
-      <div className="space-y-8">
+      <div className="space-y-8 p-[50px]">
         <div className="flex items-center justify-between">
           <div className="flex items-center space-x-3">
             <Settings className="h-8 w-8 text-blue-600" />
@@ -229,7 +241,7 @@ const ModulesPage = () => {
                 {hasActiveFilters && (
                   <Button variant="outline" size="sm" onClick={clearFilters}>
                     <X className="h-4 w-4 mr-1" />
-                    Clear Filters
+                    Clear Filters ({activeFilterCount})
                   </Button>
                 )}
               </div>
@@ -328,7 +340,7 @@ const ModulesPage = () => {
                           <Button
                             variant="ghost"
                             size="icon"
-                            onClick={() => handleDelete(module.id)}
+                            onClick={() => openDeleteDialog(module)}
                             title="Delete module"
                             className="text-red-600 hover:text-red-700"
                           >
@@ -344,6 +356,19 @@ const ModulesPage = () => {
           </CardContent>
         </Card>
       </div>
+
+      {/* Delete Confirmation Dialog */}
+      <ConfirmationDialog
+        open={deleteDialogOpen}
+        onOpenChange={setDeleteDialogOpen}
+        title="Delete Module"
+        description="This will remove the module from the system and also delete all client and employee assignments for this module. This action cannot be undone."
+        itemName={selectedModule?.name || ''}
+        action="delete"
+        onConfirm={handleConfirmDelete}
+        isLoading={deleting}
+        error={deleteError}
+      />
     </Layout>
   );
 };

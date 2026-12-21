@@ -2,6 +2,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { decode as decodeBase64 } from "https://deno.land/std@0.168.0/encoding/base64.ts"
+import { getSupabaseUrl, getSupabaseServiceRoleKey } from '../_shared/env.ts'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -17,8 +18,8 @@ serve(async (req) => {
   try {
     // Create Supabase client with service role key
     const supabaseClient = createClient(
-      Deno.env.get('SUPABASE_URL') ?? '',
-      Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '',
+      getSupabaseUrl(),
+      getSupabaseServiceRoleKey(),
       {
         global: {
           headers: { Authorization: req.headers.get('Authorization')! },
@@ -40,7 +41,17 @@ serve(async (req) => {
       )
     }
 
+    // Ensure is_anonymous has a default value if not provided (defaults to false)
+    if (formData.is_anonymous === undefined) {
+      formData.is_anonymous = false
+    }
+
+    // IP whitelist check removed - form submissions are publicly accessible
+    // Forms should be accessible from anywhere without IP restrictions
+
     // Insert form submission first (without attachments)
+    // formData includes: form_id, client_id, submitter_name, submitter_email, submitter_phone,
+    // submitter_type, responses, status, is_anonymous, and any other fields
     const { data: inserted, error: insertError } = await supabaseClient
       .from('form_submissions')
       .insert([formData])
@@ -56,7 +67,7 @@ serve(async (req) => {
     }
 
     // If files provided, upload to storage and build attachments object
-    let attachments: Record<string, Array<{ fieldId?: string; filename: string; url: string; size?: number }>> | null = null
+    let attachments: Record<string, Array<{ fieldId?: string; filename: string; url: string; path: string; size?: number }>> | null = null
     // Support both { files: { fieldId: [...] } } and legacy { attachments: [...] } at top-level
     const filesInput: Record<string, Array<{ filename: string; contentType?: string; size?: number; base64Data: string }>> | null =
       files && Object.keys(files).length > 0
@@ -71,19 +82,19 @@ serve(async (req) => {
       for (const [fieldId, fileItems] of Object.entries(filesInput)) {
         if (!fileItems || fileItems.length === 0) continue
 
-        const listForField: Array<{ fieldId?: string; filename: string; url: string; size?: number }> = []
+        const listForField: Array<{ fieldId?: string; filename: string; url: string; path: string; size?: number }> = []
         for (const f of fileItems) {
           // Clean file name and create unique path
           const safeName = (f.filename || `file_${Date.now()}`).replace(/[^a-zA-Z0-9.-]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '')
           const fileName = `${Date.now()}_${safeName}`
-          const path = `${targetPrefix}/${fileName}`
+          const relativePath = `${targetPrefix}/${fileName}`
 
           const base64 = (f.base64Data || '').includes(',') ? (f.base64Data || '').split(',').pop()! : (f.base64Data || '')
           const bytes = decodeBase64(base64)
 
           const { error: uploadError } = await supabaseClient.storage
             .from('form-attachments')
-            .upload(path, bytes, {
+            .upload(relativePath, bytes, {
               contentType: f.contentType || 'application/octet-stream',
               upsert: false,
             })
@@ -98,9 +109,17 @@ serve(async (req) => {
 
           const { data: urlData } = supabaseClient.storage
             .from('form-attachments')
-            .getPublicUrl(path)
+            .getPublicUrl(relativePath)
 
-          listForField.push({ fieldId, filename: f.filename, url: urlData.publicUrl, size: f.size })
+          const fullPath = `form-attachments/${relativePath}`
+
+          listForField.push({
+            fieldId,
+            filename: f.filename,
+            url: urlData.publicUrl,
+            path: fullPath,
+            size: f.size,
+          })
         }
 
         if (listForField.length > 0) {

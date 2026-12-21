@@ -1,5 +1,5 @@
 
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { PlusCircle, Pencil, Trash } from 'lucide-react';
 import { EditDialog } from './EditDialog';
@@ -18,11 +18,17 @@ import { reportTypeService } from '@/services/incident/reportTypeService';
 import { useReportTypes } from '@/hooks/useReportTypes';
 import { ConfirmationDialog } from '@/components/ui/confirmation-dialog';
 import { useAuth } from '@/contexts/AuthContext';
+import { incidentReferenceService, IncidentReferenceCheck } from '@/services/incident/incidentReferenceService';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
+import { useRealTimeSubHook } from '@/hooks/useRealTimeSubHook';
+import { REPORT_TYPE_NAME_MAX_LENGTH } from '@/components/constants';
 
-// Validation function for report type names (no special characters, max 25 chars)
+const reportTypeNameErrorMessage = `Name must be ${REPORT_TYPE_NAME_MAX_LENGTH} characters or fewer`;
+
+// Validation function for report type names (max length enforced; any character allowed)
 const isValidReportTypeName = (name: string) => {
-  const reportTypeNameRegex = /^[a-zA-Z0-9\s]{1,25}$/;
-  return reportTypeNameRegex.test(name);
+  const trimmed = name.trim();
+  return trimmed.length > 0 && trimmed.length <= REPORT_TYPE_NAME_MAX_LENGTH;
 };
 
 interface ReportType {
@@ -38,10 +44,11 @@ interface ReportTypeTabProps {
   updateReportType: (id: string, name: string, description: string) => void;
   deleteReportType: (id: string) => void;
   toggleReportTypeStatus: (id: string, isActive: boolean) => void;
+  canCreate?: boolean;
 }
 
 export const ReportTypeTab: React.FC<ReportTypeTabProps> = ({
-  // Ignore props and use hook data with RLS
+  canCreate = true,
 }) => {
   const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
@@ -75,45 +82,72 @@ export const ReportTypeTab: React.FC<ReportTypeTabProps> = ({
     error: null,
   });
   
-  // Get client ID from auth context
-  const { employeeData } = useAuth();
-  
-  // Use the hook to get report types with RLS - no manual client validation needed
-  const { reportTypes, loading, fetchReportTypes } = useReportTypes();
+  // Get client ID and type from auth context
+  const { employeeData, user } = useAuth();
+  const clientTypeId = employeeData?.clientType?.id || user?.clientType?.id;
+  // Use the hook to get report types filtered by client type
+  const { reportTypes, loading, fetchReportTypes } = useReportTypes(clientTypeId);
+  const [reportTypeReferences, setReportTypeReferences] = useState<Record<string, IncidentReferenceCheck>>({});
+
+  // Pre-load reference info so we can disable delete button for linked report types
+  useEffect(() => {
+    const clientId = employeeData?.clientId;
+    if (!clientId || reportTypes.length === 0) {
+      setReportTypeReferences({});
+      return;
+    }
+
+    let isCancelled = false;
+
+    const fetchReferences = async () => {
+      try {
+        const map = await incidentReferenceService.checkBatchReferences(
+          reportTypes.map((type) => ({ type: 'reportType' as const, id: type.id })),
+          clientId
+        );
+
+        if (isCancelled) return;
+
+        setReportTypeReferences(map);
+      } catch (error) {
+        console.error('Error preloading report type reference info:', error);
+      }
+    };
+
+    fetchReferences();
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [reportTypes, employeeData]);
 
   const handleAddReportType = async () => {
+    if (!employeeData?.clientId) {
+      setError('Client information not available');
+      return;
+    }
+
     if (!newTypeName.trim()) {
       setError('Name is required');
       return;
     }
 
     if (!isValidReportTypeName(newTypeName.trim())) {
-      setError('Name must be alphanumeric with spaces only, maximum 25 characters');
+      setError(reportTypeNameErrorMessage);
       return;
     }
 
+    setError(null);
     try {
-      setError(null);
       setIsSaving(true);
-      // Pass client ID from auth context
-      await reportTypeService.addReportType(
-        newTypeName.trim(), 
-        newTypeDescription.trim(), 
-        employeeData?.clientId
-      );
-      setNewTypeName('');
-      setNewTypeDescription('');
-      setIsAddDialogOpen(false);
-      // Refresh data immediately
+      await reportTypeService.addReportType(newTypeName.trim(), newTypeDescription.trim(), employeeData.clientId, clientTypeId);
       await fetchReportTypes();
+      setNewTypeName(''); setNewTypeDescription(''); setIsAddDialogOpen(false);
       toast.success('Report type added successfully');
-    } catch (error: any) {
-      console.error('Error adding report type:', error);
-      setError(error.message || 'Failed to add report type');
-      // Don't close the dialog when there's an error - keep it open so user can see the error message
-    } finally {
-      setIsSaving(false);
-    }
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : 'Failed to add report type';
+      setError(errorMessage);
+    } finally { setIsSaving(false); }
   };
 
   const handleEditReportType = async () => {
@@ -123,26 +157,21 @@ export const ReportTypeTab: React.FC<ReportTypeTabProps> = ({
     }
 
     if (!isValidReportTypeName(editTypeName.trim())) {
-      setError('Name must be alphanumeric with spaces only, maximum 25 characters');
+      setError(reportTypeNameErrorMessage);
       return;
     }
 
+    setError(null);
     try {
-      setError(null);
       setIsSaving(true);
       await reportTypeService.updateReportType(selectedType.id, editTypeName.trim(), editTypeDescription.trim());
-      setIsEditDialogOpen(false);
-      setSelectedType(null);
-      // Refresh data immediately
       await fetchReportTypes();
+      setIsEditDialogOpen(false); setSelectedType(null);
       toast.success('Report type updated successfully');
-    } catch (error: any) {
-      console.error('Error updating report type:', error);
-      setError(error.message || 'Failed to update report type');
-      // Don't close the dialog when there's an error - keep it open so user can see the error message
-    } finally {
-      setIsSaving(false);
-    }
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : 'Failed to update report type';
+      setError(errorMessage);
+    } finally { setIsSaving(false); }
   };
 
   const handleEditClick = (type: ReportType) => {
@@ -153,6 +182,15 @@ export const ReportTypeTab: React.FC<ReportTypeTabProps> = ({
   };
 
   const handleToggleStatus = async (type: ReportType) => {
+    // Check if report type is linked to incidents - prevent deactivation if linked
+    const refInfo = reportTypeReferences[type.id];
+    if (refInfo?.hasReferences && type.is_active) {
+      const message = refInfo?.message?.replace('Cannot delete', 'Cannot deactivate') ||
+        `This report type is linked to ${refInfo?.count ?? 0} incident(s) and cannot be deactivated.`;
+      toast.error(message);
+      return;
+    }
+
     const newStatus = !type.is_active;
     const action = newStatus ? 'activate' as const : 'deactivate' as const;
     
@@ -169,12 +207,8 @@ export const ReportTypeTab: React.FC<ReportTypeTabProps> = ({
           // Refresh data immediately
           await fetchReportTypes();
           setConfirmationDialog(prev => ({ ...prev, open: false, isLoading: false }));
-          toast.success(`Report type ${newStatus ? 'activated' : 'deactivated'} successfully`);
-        } catch (error: any) {
-          console.error('Error toggling report type status:', error);
-          const errorMessage = error?.message || `Failed to ${newStatus ? 'activate' : 'deactivate'} report type`;
-          setConfirmationDialog(prev => ({ ...prev, error: errorMessage, isLoading: false }));
-          toast.error(errorMessage);
+        } catch (error) {
+          setConfirmationDialog(prev => ({ ...prev, error: error instanceof Error ? error.message : 'Failed', isLoading: false }));
         }
       },
       error: null,
@@ -201,11 +235,8 @@ export const ReportTypeTab: React.FC<ReportTypeTabProps> = ({
           await fetchReportTypes();
           setConfirmationDialog(prev => ({ ...prev, open: false, isLoading: false }));
           toast.success('Report type deleted successfully');
-        } catch (error: any) {
-          console.error('Error deleting report type:', error);
-          const errorMessage = error?.message || 'Failed to delete report type';
-          setConfirmationDialog(prev => ({ ...prev, error: errorMessage, isLoading: false }));
-          toast.error(errorMessage);
+        } catch (error) {
+          setConfirmationDialog(prev => ({ ...prev, error: error instanceof Error ? error.message : 'Failed to delete', isLoading: false }));
         }
       },
       error: null,
@@ -221,20 +252,35 @@ export const ReportTypeTab: React.FC<ReportTypeTabProps> = ({
     return true;
   });
 
+  const refreshReportTypes = useCallback(() => {
+    fetchReportTypes();
+  }, [fetchReportTypes]);
+
+  useRealTimeSubHook({
+    channelName: `incident-report-types-${employeeData?.clientId}`,
+    table: 'incident_report_types',
+    events: '*',
+    enabled: !!employeeData?.clientId,
+    onPayload: refreshReportTypes,
+  });
+
+
   return (
     <div className="space-y-4">
       <div className="flex justify-between items-center">
         <h3 className="text-lg font-medium">Report Types</h3>
-        <Button 
-          variant="outline" 
-          size="sm" 
-          onClick={() => setIsAddDialogOpen(true)}
-          className="flex items-center gap-2"
-          disabled={loading}
-        >
-          <PlusCircle className="h-4 w-4" />
-          Add Report Type
-        </Button>
+        {canCreate && (
+          <Button 
+            variant="outline" 
+            size="sm" 
+            onClick={() => setIsAddDialogOpen(true)}
+            className="flex items-center gap-2"
+            disabled={loading}
+          >
+            <PlusCircle className="h-4 w-4" />
+            Add Report Type
+          </Button>
+        )}
       </div>
 
       {/* Status Filter */}
@@ -296,18 +342,59 @@ export const ReportTypeTab: React.FC<ReportTypeTabProps> = ({
                 <TableCell title={type.description || '-'}>{type.description || '-'}</TableCell>
                 <TableCell>
                   <div className="flex items-center gap-2">
+                    {canCreate && (() => {
+                      const refInfo = reportTypeReferences[type.id];
+                      const isLinked = refInfo?.hasReferences;
+
+                      if (isLinked) {
+                        const message =
+                          refInfo?.message?.replace('Cannot delete', 'Cannot deactivate') ||
+                          `This report type is linked to ${refInfo?.count ?? 0} incident(s) and cannot be deactivated.`;
+
+                        return (
+                          <TooltipProvider>
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <span className="inline-flex">
+                                  <StatusSwitch 
+                                    variant="status"
+                                    checked={type.is_active} 
+                                    disabled={true}
+                                    aria-label={`${type.is_active ? 'Deactivate' : 'Activate'} ${type.name}`}
+                                  />
+                                </span>
+                              </TooltipTrigger>
+                              <TooltipContent 
+                                side="left" 
+                                align="center" 
+                                sideOffset={8} 
+                                className="max-w-xs whitespace-normal text-left"
+                              >
+                                <p className="text-xs leading-snug text-left">
+                                  {message}
+                                </p>
+                              </TooltipContent>
+                            </Tooltip>
+                          </TooltipProvider>
+                        );
+                      }
+
+                      return (
                     <StatusSwitch 
                       variant="status"
                       checked={type.is_active} 
                       onCheckedChange={() => handleToggleStatus(type)}
                       aria-label={`${type.is_active ? 'Deactivate' : 'Activate'} ${type.name}`}
                     />
+                      );
+                    })()}
                     <Badge variant={type.is_active ? "success" : "destructive"}>
                       {type.is_active ? "Active" : "Inactive"}
                     </Badge>
                   </div>
                 </TableCell>
                 <TableCell>
+                  {canCreate && (
                   <div className="flex gap-1">
                     <Button 
                       variant="ghost" 
@@ -317,16 +404,60 @@ export const ReportTypeTab: React.FC<ReportTypeTabProps> = ({
                       <Pencil className="h-4 w-4" />
                       <span className="sr-only">Edit</span>
                     </Button>
-                    <Button 
-                      variant="ghost" 
-                      size="sm" 
-                      onClick={() => handleDeleteReportType(type.id)}
-                      className="text-red-600 hover:text-red-700 hover:bg-red-50"
-                    >
-                      <Trash className="h-4 w-4" />
-                      <span className="sr-only">Delete</span>
-                    </Button>
+                    {(() => {
+                      const refInfo = reportTypeReferences[type.id];
+                      const isLinked = refInfo?.hasReferences;
+
+                      if (isLinked) {
+                        const message =
+                          refInfo?.message ||
+                          `This report type is linked to ${refInfo?.count ?? 0} incident(s) and cannot be deleted.`;
+
+                        return (
+                          <TooltipProvider>
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <span className="inline-flex">
+                                  <Button 
+                                    variant="ghost" 
+                                    size="sm" 
+                                    aria-disabled="true"
+                                    className="text-red-400 hover:text-red-400 hover:bg-transparent cursor-not-allowed opacity-60"
+                                  >
+                                    <Trash className="h-4 w-4" />
+                                    <span className="sr-only">Delete</span>
+                                  </Button>
+                                </span>
+                              </TooltipTrigger>
+                              <TooltipContent 
+                                side="left" 
+                                align="center" 
+                                sideOffset={8} 
+                                className="max-w-xs whitespace-normal text-left"
+                              >
+                                <p className="text-xs leading-snug text-left">
+                                  {message}
+                                </p>
+                              </TooltipContent>
+                            </Tooltip>
+                          </TooltipProvider>
+                        );
+                      }
+
+                      return (
+                        <Button 
+                          variant="ghost" 
+                          size="sm" 
+                          onClick={() => handleDeleteReportType(type.id)}
+                          className="text-red-600 hover:text-red-700 hover:bg-red-50"
+                        >
+                          <Trash className="h-4 w-4" />
+                          <span className="sr-only">Delete</span>
+                        </Button>
+                      );
+                    })()}
                   </div>
+                  )}
                 </TableCell>
               </TableRow>
             ))}
@@ -349,7 +480,7 @@ export const ReportTypeTab: React.FC<ReportTypeTabProps> = ({
           description="Enter the details for the new report type."
           fieldLabel="Name"
           value={newTypeName}
-          open={isAddDialogOpen}
+          open={isAddDialogOpen && canCreate}
           onOpenChange={(open) => {
             setIsAddDialogOpen(open);
             if (!open) {
@@ -362,7 +493,7 @@ export const ReportTypeTab: React.FC<ReportTypeTabProps> = ({
           onChange={(val) => { setNewTypeName(val); if (error) setError(null); }}
           onSave={handleAddReportType}
           triggerButton={<Button className="hidden">Add</Button>}
-          maxLength={25}
+          maxLength={REPORT_TYPE_NAME_MAX_LENGTH}
           isRequired={true}
           extraFields={[
                       {
@@ -376,7 +507,7 @@ export const ReportTypeTab: React.FC<ReportTypeTabProps> = ({
           error={error}
           isLoading={isSaving}
           validationFunction={isValidReportTypeName}
-          validationMessage="Name must be alphanumeric with spaces only, maximum 25 characters"
+          validationMessage={reportTypeNameErrorMessage}
         />
 
       {/* Edit Dialog */}
@@ -385,7 +516,7 @@ export const ReportTypeTab: React.FC<ReportTypeTabProps> = ({
           description="Update the report type details."
           fieldLabel="Name"
           value={editTypeName}
-          open={isEditDialogOpen}
+          open={isEditDialogOpen && canCreate}
           onOpenChange={(open) => {
             setIsEditDialogOpen(open);
             if (!open) {
@@ -396,7 +527,7 @@ export const ReportTypeTab: React.FC<ReportTypeTabProps> = ({
           onChange={(val) => { setEditTypeName(val); if (error) setError(null); }}
           onSave={handleEditReportType}
           triggerButton={<Button className="hidden">Edit</Button>}
-          maxLength={25}
+          maxLength={REPORT_TYPE_NAME_MAX_LENGTH}
           isRequired={true}
           extraFields={[
                       {
@@ -410,7 +541,7 @@ export const ReportTypeTab: React.FC<ReportTypeTabProps> = ({
           error={error}
           isLoading={isSaving}
           validationFunction={isValidReportTypeName}
-          validationMessage="Name must be alphanumeric with spaces only, maximum 25 characters"
+          validationMessage={reportTypeNameErrorMessage}
         />
 
       {/* Confirmation Dialog */}

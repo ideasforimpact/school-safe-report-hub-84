@@ -1,5 +1,5 @@
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -26,6 +26,10 @@ import { Loader2, CheckCircle, XCircle } from 'lucide-react';
 import { useDebounce } from '@/hooks/useDebounce';
 import { checkStudentIdExists } from '@/services/student/studentValidationService';
 import { useAuth } from '@/contexts/auth';
+import { Person } from '@/types/incident';
+import { useRealTimeSubHook } from '@/hooks/useRealTimeSubHook';
+import { useLang } from '@/hooks/useLang';
+import Loader from '../common/Loader';
 
 interface Campus {
   id: string;
@@ -44,7 +48,7 @@ interface Section {
   classId: string;
 }
 
-const formSchema = z.object({
+const buildFormSchema = (gradeLabel: string, sectionLabel: string, campusLabel: string) => z.object({
   studentId: z.string()
     .min(1, { message: 'Student ID is required' })
     .max(15, { message: 'Student ID cannot exceed 15 characters' })
@@ -53,52 +57,91 @@ const formSchema = z.object({
     .min(1, { message: 'Name is required' })
     .max(25, { message: 'Name cannot exceed 25 characters' })
     .regex(/^[a-zA-Z\s]+$/, { message: 'Name can only contain letters and spaces' }),
-  campus: z.string().min(1, { message: 'Campus is required' }),
-  grade: z.string().min(1, { message: 'Grade is required' }),
-  section: z.string().min(1, { message: 'Section is required' })
+  campus: z.string().min(1, { message: `${campusLabel} is required` }),
+  campusId: z.string().optional(),
+  grade: z.string().min(1, { message: `${gradeLabel} is required` }),
+  gradeId: z.string().optional(),
+  section: z.string().min(1, { message: `${sectionLabel} is required` }),
+  sectionId: z.string().optional()
+}).refine((data) => data.campusId && data.gradeId && data.sectionId, {
+  message: "All IDs must be selected",
+  path: ["sectionId"] // Show error on section field
 });
 
-type FormValues = z.infer<typeof formSchema>;
+type FormValues = z.infer<ReturnType<typeof buildFormSchema>>;
 
 interface StudentFormProps {
   defaultValues?: Partial<FormValues>;
   onSubmit: (data: FormValues) => void;
   isSubmitting?: boolean;
+  peopleInvolved?: Person | null;
+  onCancel?: () => void;
 }
 
-const StudentForm = ({ defaultValues, onSubmit, isSubmitting = false }: StudentFormProps) => {
+const StudentForm = ({ defaultValues, onSubmit, isSubmitting = false, peopleInvolved, onCancel }: StudentFormProps) => {
   // Data states
   const [campuses, setCampuses] = useState<Campus[]>([]);
   const [grades, setGrades] = useState<Grade[]>([]);
   const [sections, setSections] = useState<Section[]>([]);
   const [dataLoading, setDataLoading] = useState(true);
   
-  // Selection states
-  const [selectedCampus, setSelectedCampus] = useState<string>(defaultValues?.campus || '');
-  const [selectedGrade, setSelectedGrade] = useState<string>(defaultValues?.grade || '');
+  // Selection states - IDs are the source of truth (names can collide across
+  // campuses/grades, e.g. "Grade 1" exists per-campus, so selecting/filtering
+  // by name risks resolving the wrong record's id - see campusId/gradeId below).
+  const [selectedCampusId, setSelectedCampusId] = useState<string>('');
+  const [selectedGradeId, setSelectedGradeId] = useState<string>('');
+  const [selectedSectionId, setSelectedSectionId] = useState<string>('');
   
   // Filtered lists
   const [filteredGrades, setFilteredGrades] = useState<Grade[]>([]);
   const [filteredSections, setFilteredSections] = useState<Section[]>([]);
   
   // Student ID validation states
-  const [studentIdInput, setStudentIdInput] = useState<string>(defaultValues?.studentId || '');
+  const [studentIdInput, setStudentIdInput] = useState<string>(defaultValues?.studentId?.toUpperCase?.() || '');
   const [isCheckingStudentId, setIsCheckingStudentId] = useState<boolean>(false);
   const [studentIdExists, setStudentIdExists] = useState<boolean>(false);
   const [studentIdValidationMessage, setStudentIdValidationMessage] = useState<string>('');
   
   const debouncedStudentId = useDebounce(studentIdInput, 500);
+  const lastValidatedId = useRef<string | null>(null);
+  const fetchStructureInProgress = useRef(false);
   const { employeeData } = useAuth();
-  
-  const form = useForm<FormValues>({
-    resolver: zodResolver(formSchema),
-    defaultValues: defaultValues || {
+  const lang = useLang();
+  const gradeLabel = lang.structure.grade;
+  const sectionLabel = lang.structure.section;
+  const campusLabel = lang.structure.campus;
+
+  // Prepare default values with peopleInvolved data if available
+  const getDefaultValues = () => {
+    if (peopleInvolved?.name) {
+      return {
+        studentId: defaultValues?.studentId || '',
+        name: peopleInvolved.name,
+        campus: defaultValues?.campus || '',
+        campusId: defaultValues?.campusId || '',
+        grade: defaultValues?.grade || '',
+        gradeId: defaultValues?.gradeId || '',
+        section: defaultValues?.section || '',
+        sectionId: defaultValues?.sectionId || ''
+      };
+    }
+    return defaultValues || {
       studentId: '',
       name: '',
       campus: '',
+      campusId: '',
       grade: '',
-      section: ''
-    }
+      gradeId: '',
+      section: '',
+      sectionId: ''
+    };
+  };
+
+  const formSchema = useMemo(() => buildFormSchema(gradeLabel, sectionLabel, campusLabel), [gradeLabel, sectionLabel, campusLabel]);
+
+  const form = useForm<FormValues>({
+    resolver: zodResolver(formSchema),
+    defaultValues: getDefaultValues()
   });
 
   // Student ID validation effect
@@ -117,12 +160,18 @@ const StudentForm = ({ defaultValues, onSubmit, isSubmitting = false }: StudentF
         return;
       }
 
+      // Avoid duplicate validation for the same ID
+      if (debouncedStudentId === lastValidatedId.current) {
+        return;
+      }
+
+      lastValidatedId.current = debouncedStudentId;
       setIsCheckingStudentId(true);
       try {
-        const exists = await checkStudentIdExists(debouncedStudentId, employeeData.clientId);
+        const exists = await checkStudentIdExists(debouncedStudentId, employeeData.clientId, employeeData.clientType?.id);
         setStudentIdExists(exists);
         setStudentIdValidationMessage(
-          exists ? 'Student ID already exists' : 'Student ID is available'
+          exists ? `${lang.labels.memberId} already exists` : `${lang.labels.memberId} is available`
         );
       } catch (error) {
         console.error('Error validating student ID:', error);
@@ -133,7 +182,7 @@ const StudentForm = ({ defaultValues, onSubmit, isSubmitting = false }: StudentF
     };
 
     validateStudentId();
-  }, [debouncedStudentId, employeeData?.clientId, defaultValues?.studentId]);
+  }, [debouncedStudentId, employeeData?.clientId, employeeData?.clientType?.id, defaultValues?.studentId]);
 
   // Student ID validation function (alphanumeric, max 15 characters)
   const isValidStudentId = (studentId: string) => {
@@ -143,52 +192,44 @@ const StudentForm = ({ defaultValues, onSubmit, isSubmitting = false }: StudentF
 
   // Name validation function (letters and spaces only, no special characters)
   const isValidName = (name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return false;
     const nameRegex = /^[a-zA-Z\s]{1,25}$/;
     return nameRegex.test(name);
   };
 
   // Handle student ID input change
   const handleStudentIdChange = (value: string) => {
-    setStudentIdInput(value);
-    form.setValue('studentId', value);
+    const upperValue = value.toUpperCase();
+    setStudentIdInput(upperValue);
+    form.setValue('studentId', upperValue);
   };
 
   // Fetch campuses, grades, and sections from Supabase - filtered by client_id
-  useEffect(() => {
-    const fetchEducationalStructure = async () => {
-      if (!employeeData?.clientId) {
-        console.log('No client ID available, skipping data fetch');
-        setDataLoading(false);
+  // Note: we only depend on clientId here so we don't re-run this effect
+  // after submit/save when defaultValues may change, which was causing a
+  // brief "Loading educational structure data..." flash.
+    const fetchEducationalStructure = useCallback(async () => {
+      if (!employeeData?.clientId || fetchStructureInProgress.current) {
+        console.log('Skipping educational structure fetch: No clientId or fetch already in progress');
+        if (!employeeData?.clientId) setDataLoading(false);
         return;
       }
 
+      fetchStructureInProgress.current = true;
       setDataLoading(true);
       try {
         console.log('Fetching educational structure for client:', employeeData.clientId);
         
-        // Fetch campuses filtered by client_id
-        const { data: campusData, error: campusError } = await supabase
-          .from('campuses')
-          .select('id, name')
-          .eq('client_id', employeeData.clientId);
+        // Use consolidated edge function instead of multiple direct queries
+        const { data, error } = await supabase.functions.invoke('student-management', {
+          body: { client_id: employeeData.clientId, client_type_id: employeeData.clientType?.id },
+          headers: { path: 'get-form-data' }
+        });
         
-        if (campusError) throw campusError;
+        if (error) throw error;
         
-        // Fetch grades filtered by client_id
-        const { data: gradeData, error: gradeError } = await supabase
-          .from('grades')
-          .select('id, name, campus_id')
-          .eq('client_id', employeeData.clientId);
-        
-        if (gradeError) throw gradeError;
-        
-        // Fetch sections filtered by client_id
-        const { data: sectionData, error: sectionError } = await supabase
-          .from('sections')
-          .select('id, name, grade_id')
-          .eq('client_id', employeeData.clientId);
-        
-        if (sectionError) throw sectionError;
+        const { campuses: campusData, grades: gradeData, sections: sectionData } = data;
         
         console.log('Fetched data:', { campusData, gradeData, sectionData });
         
@@ -207,20 +248,38 @@ const StudentForm = ({ defaultValues, onSubmit, isSubmitting = false }: StudentF
 
         // Handle pre-selected values for edit mode
         if (defaultValues?.campus && campusData) {
-          const selectedCampusId = campusData.find(c => c.name === defaultValues.campus)?.id;
-          if (selectedCampusId && gradeData) {
+          const foundCampusId = campusData.find(c => c.name === defaultValues.campus)?.id;
+          if (foundCampusId && gradeData) {
+            // Set campus ID state and form value
+            setSelectedCampusId(foundCampusId);
+            form.setValue('campusId', foundCampusId);
+
             const campusGrades = gradeData
-              .filter(g => g.campus_id === selectedCampusId)
+              .filter(g => g.campus_id === foundCampusId)
               .map(g => ({ id: g.id, name: g.name, campusId: g.campus_id }));
             setFilteredGrades(campusGrades);
             
             if (defaultValues.grade) {
-              const selectedGradeId = campusGrades.find(g => g.name === defaultValues.grade)?.id;
-              if (selectedGradeId && sectionData) {
-                setFilteredSections(sectionData
-                  .filter(s => s.grade_id === selectedGradeId)
-                  .map(s => ({ id: s.id, name: s.name, classId: s.grade_id }))
-                );
+              const foundGradeId = campusGrades.find(g => g.name === defaultValues.grade)?.id;
+              if (foundGradeId && sectionData) {
+                // Set grade ID state and form value
+                setSelectedGradeId(foundGradeId);
+                form.setValue('gradeId', foundGradeId);
+
+                const gradeSections = sectionData
+                  .filter(s => s.grade_id === foundGradeId)
+                  .map(s => ({ id: s.id, name: s.name, classId: s.grade_id }));
+                setFilteredSections(gradeSections);
+
+                if (defaultValues.section) {
+                  const foundSectionId = gradeSections.find(
+                    s => s.name === defaultValues.section
+                  )?.id;
+                  if (foundSectionId) {
+                    setSelectedSectionId(foundSectionId);
+                    form.setValue('sectionId', foundSectionId);
+                  }
+                }
               }
             }
           }
@@ -231,64 +290,133 @@ const StudentForm = ({ defaultValues, onSubmit, isSubmitting = false }: StudentF
         toast.error('Failed to load educational structure data');
       } finally {
         setDataLoading(false);
+        fetchStructureInProgress.current = false;
       }
-    };
-    
-    fetchEducationalStructure();
-  }, [employeeData?.clientId, defaultValues]);
+    }, [employeeData?.clientId, employeeData?.clientType?.id, defaultValues, form]);
 
-  // Filter grades based on selected campus
+    useEffect(() => {
+      fetchEducationalStructure();
+    }, [fetchEducationalStructure]);
+     
+
+  // Filter grades based on selected campus (by id - grade names like "Grade 1"
+  // repeat across campuses, so filtering/matching by name can silently resolve
+  // to another campus's grade).
   useEffect(() => {
-    if (selectedCampus) {
-      const campusObj = campuses.find(c => c.name === selectedCampus);
-      if (campusObj) {
-        const campusGrades = grades.filter(g => g.campusId === campusObj.id);
-        setFilteredGrades(campusGrades);
-      }
-      
-      // Reset grade and section when campus changes (unless in edit mode with matching values)
-      if (!defaultValues?.grade || (defaultValues.campus !== selectedCampus)) {
+    if (selectedCampusId) {
+      const campusGrades = grades.filter(g => g.campusId === selectedCampusId);
+      setFilteredGrades(campusGrades);
+
+      // Only clear the grade/section selection if the currently selected grade
+      // no longer belongs to this campus - not on every grades/sections refetch
+      // (e.g. a realtime update from an unrelated campus), which previously wiped
+      // an in-progress selection out from under the user.
+      setSelectedGradeId(prevGradeId => {
+        if (prevGradeId && campusGrades.some(g => g.id === prevGradeId)) {
+          return prevGradeId;
+        }
         form.setValue('grade', '');
-        setSelectedGrade('');
+        form.setValue('gradeId', '');
         form.setValue('section', '');
-      }
+        form.setValue('sectionId', '');
+        setSelectedSectionId('');
+        return '';
+      });
     } else {
       setFilteredGrades([]);
+      setSelectedGradeId('');
+      form.setValue('campusId', '');
     }
-  }, [selectedCampus, campuses, grades, form, defaultValues]);
+  }, [selectedCampusId, grades, form]);
 
-  // Filter sections based on selected grade
+  // Filter sections based on selected grade (by id, for the same reason as above -
+  // section names like "Section A" repeat across grades).
   useEffect(() => {
-    if (selectedGrade) {
-      const gradeObj = grades.find(g => g.name === selectedGrade);
-      if (gradeObj) {
-        const gradeSections = sections.filter(s => s.classId === gradeObj.id);
-        setFilteredSections(gradeSections);
-      }
-      
-      // Reset section when grade changes (unless in edit mode with matching values)
-      if (!defaultValues?.section || (defaultValues.grade !== selectedGrade)) {
+    if (selectedGradeId) {
+      const gradeSections = sections.filter(s => s.classId === selectedGradeId);
+      setFilteredSections(gradeSections);
+
+      setSelectedSectionId(prevSectionId => {
+        if (prevSectionId && gradeSections.some(s => s.id === prevSectionId)) {
+          return prevSectionId;
+        }
         form.setValue('section', '');
-      }
+        form.setValue('sectionId', '');
+        return '';
+      });
     } else {
       setFilteredSections([]);
+      setSelectedSectionId('');
     }
-  }, [selectedGrade, grades, sections, form, defaultValues]);
+  }, [selectedGradeId, sections, form]);
 
   // Custom form submission handler
   const handleFormSubmit = (data: FormValues) => {
     if (studentIdExists) {
-      toast.error('Cannot save student with duplicate Student ID');
+      toast.error(`Cannot save ${lang.people.member.toLowerCase()} with duplicate ${lang.labels.memberId}`);
       return;
     }
+    
+    // Ensure all IDs are set before submission
+    if (!data.campusId || !data.gradeId || !data.sectionId) {
+      toast.error('Please ensure all fields are properly selected');
+      return;
+    }
+    
     onSubmit(data);
   };
+
+  // Handle cancel - clear form and close dialog
+  const handleCancel = () => {
+    form.reset();
+    setStudentIdInput('');
+    setSelectedCampusId('');
+    setSelectedGradeId('');
+    setSelectedSectionId('');
+    setFilteredGrades([]);
+    setFilteredSections([]);
+    if (onCancel) {
+      onCancel();
+    }
+  };
+  useRealTimeSubHook({
+    channelName: `campuses-student-form-${employeeData?.clientId}`,
+    table: 'campuses',
+    events: '*',
+    enabled: !!employeeData?.clientId,
+    onPayload: () => {
+      console.log('[Realtime] Campus changed → refetching');
+      fetchEducationalStructure();
+    },
+  });
+
+  useRealTimeSubHook({
+    channelName: `grades-student-form-${employeeData?.clientId}`,
+    table: 'grades',
+    events: '*',
+    enabled: !!employeeData?.clientId,
+    onPayload: () => {
+      console.log('[Realtime] Grade changed → refetching');
+      fetchEducationalStructure();
+    },
+  });
+
+  useRealTimeSubHook({
+    channelName: `sections-student-form-${employeeData?.clientId}`,
+    table: 'sections',
+    events: '*',
+    enabled: !!employeeData?.clientId,
+    onPayload: () => {
+      console.log('[Realtime] Section changed → refetching');
+      fetchEducationalStructure();
+    },
+  });
+
 
   if (dataLoading) {
     return (
       <div className="flex justify-center items-center py-8">
-        <Loader2 className="h-8 w-8 animate-spin mr-2" />
-        <span>Loading educational structure data...</span>
+        <Loader text="Loading educational structure data..." />        
       </div>
     );
   }
@@ -304,17 +432,29 @@ const StudentForm = ({ defaultValues, onSubmit, isSubmitting = false }: StudentF
 
   return (
     <Form {...form}>
-      <form onSubmit={form.handleSubmit(handleFormSubmit)} className="space-y-4">
+      <form
+        onSubmit={(e) => {
+          // This form renders inside AddStudentDialog, which is itself rendered
+          // inside the Report/Edit Incident page's outer <form>. Radix's Dialog
+          // portals the DOM node to document.body, but React still bubbles the
+          // synthetic submit event along the *component* tree, so without this
+          // it also triggers the outer form's submit/validation right after a
+          // successful student save (stale peopleInvolved name not yet applied).
+          e.stopPropagation();
+          form.handleSubmit(handleFormSubmit)(e);
+        }}
+        className="space-y-4"
+      >
         <FormField
           control={form.control}
           name="studentId"
           render={({ field }) => (
             <FormItem>
-              <FormLabel>Student ID <span className="text-red-500">*</span></FormLabel>
+              <FormLabel>{lang.labels.memberId} <span className="text-red-500">*</span></FormLabel>
               <FormControl>
                 <div className="relative">
-                  <Input 
-                    placeholder="Enter student ID" 
+                  <Input
+                    placeholder={`Enter ${lang.labels.memberId.toLowerCase()}`}
                     value={studentIdInput}
                     onChange={(e) => handleStudentIdChange(e.target.value)}
                     maxLength={15}
@@ -342,7 +482,7 @@ const StudentForm = ({ defaultValues, onSubmit, isSubmitting = false }: StudentF
                 </p>
               )}
               {studentIdInput && !isValidStudentId(studentIdInput) && (
-                <p className="text-xs text-red-500">Student ID must be alphanumeric and maximum 15 characters</p>
+                <p className="text-xs text-red-500">{lang.labels.memberId} must be alphanumeric and maximum 15 characters</p>
               )}
               <FormMessage />
             </FormItem>
@@ -354,10 +494,10 @@ const StudentForm = ({ defaultValues, onSubmit, isSubmitting = false }: StudentF
           name="name"
           render={({ field }) => (
             <FormItem>
-              <FormLabel>Name <span className="text-red-500">*</span></FormLabel>
+              <FormLabel>{lang.labels.memberName} <span className="text-red-500">*</span></FormLabel>
               <FormControl>
-                <Input 
-                  placeholder="Enter student name" 
+                <Input
+                  placeholder={`Enter ${lang.people.member.toLowerCase()} name`}
                   maxLength={25}
                   className={field.value && !isValidName(field.value) ? 'border-red-500' : ''}
                   {...field} 
@@ -379,21 +519,25 @@ const StudentForm = ({ defaultValues, onSubmit, isSubmitting = false }: StudentF
           name="campus"
           render={({ field }) => (
             <FormItem>
-              <FormLabel>Campus <span className="text-red-500">*</span></FormLabel>
+              <FormLabel>{campusLabel} <span className="text-red-500">*</span></FormLabel>
               <FormControl>
-                <Select 
-                  value={field.value} 
-                  onValueChange={(value) => {
-                    field.onChange(value);
-                    setSelectedCampus(value);
+                <Select
+                  value={selectedCampusId}
+                  onValueChange={(campusId) => {
+                    const campus = campuses.find(c => c.id === campusId);
+                    if (campus) {
+                      field.onChange(campus.name);
+                      form.setValue('campusId', campus.id);
+                      setSelectedCampusId(campus.id);
+                    }
                   }}
                 >
                   <SelectTrigger>
-                    <SelectValue placeholder="Select campus" />
+                    <SelectValue placeholder={`Select ${campusLabel.toLowerCase()}`} />
                   </SelectTrigger>
                   <SelectContent>
                     {campuses.map((campus) => (
-                      <SelectItem key={campus.id} value={campus.name}>{campus.name}</SelectItem>
+                      <SelectItem key={campus.id} value={campus.id}>{campus.name}</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
@@ -408,22 +552,26 @@ const StudentForm = ({ defaultValues, onSubmit, isSubmitting = false }: StudentF
           name="grade"
           render={({ field }) => (
             <FormItem>
-              <FormLabel>Grade <span className="text-red-500">*</span></FormLabel>
+              <FormLabel>{gradeLabel} <span className="text-red-500">*</span></FormLabel>
               <FormControl>
-                <Select 
-                  value={field.value} 
-                  onValueChange={(value) => {
-                    field.onChange(value);
-                    setSelectedGrade(value);
+                <Select
+                  value={selectedGradeId}
+                  onValueChange={(gradeId) => {
+                    const grade = filteredGrades.find(g => g.id === gradeId);
+                    if (grade) {
+                      field.onChange(grade.name);
+                      form.setValue('gradeId', grade.id);
+                      setSelectedGradeId(grade.id);
+                    }
                   }}
-                  disabled={!selectedCampus || filteredGrades.length === 0}
+                  disabled={!selectedCampusId || filteredGrades.length === 0}
                 >
                   <SelectTrigger>
-                    <SelectValue placeholder={!selectedCampus ? "Select campus first" : "Select grade"} />
+                    <SelectValue placeholder={!selectedCampusId ? `Select ${campusLabel.toLowerCase()} first` : `Select ${gradeLabel.toLowerCase()}`} />
                   </SelectTrigger>
                   <SelectContent>
                     {filteredGrades.map((grade) => (
-                      <SelectItem key={grade.id} value={grade.name}>{grade.name}</SelectItem>
+                      <SelectItem key={grade.id} value={grade.id}>{grade.name}</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
@@ -438,19 +586,26 @@ const StudentForm = ({ defaultValues, onSubmit, isSubmitting = false }: StudentF
           name="section"
           render={({ field }) => (
             <FormItem>
-              <FormLabel>Section <span className="text-red-500">*</span></FormLabel>
+              <FormLabel>{sectionLabel} <span className="text-red-500">*</span></FormLabel>
               <FormControl>
-                <Select 
-                  value={field.value} 
-                  onValueChange={field.onChange}
-                  disabled={!selectedGrade || filteredSections.length === 0}
+                <Select
+                  value={selectedSectionId}
+                  onValueChange={(sectionId) => {
+                    const section = filteredSections.find(s => s.id === sectionId);
+                    if (section) {
+                      field.onChange(section.name);
+                      form.setValue('sectionId', section.id);
+                      setSelectedSectionId(section.id);
+                    }
+                  }}
+                  disabled={!selectedGradeId || filteredSections.length === 0}
                 >
                   <SelectTrigger>
-                    <SelectValue placeholder={!selectedGrade ? "Select grade first" : "Select section"} />
+                    <SelectValue placeholder={!selectedGradeId ? `Select ${gradeLabel.toLowerCase()} first` : `Select ${sectionLabel.toLowerCase()}`} />
                   </SelectTrigger>
                   <SelectContent>
                     {filteredSections.map((section) => (
-                      <SelectItem key={section.id} value={section.name}>{section.name}</SelectItem>
+                      <SelectItem key={section.id} value={section.id}>{section.name}</SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
@@ -460,23 +615,61 @@ const StudentForm = ({ defaultValues, onSubmit, isSubmitting = false }: StudentF
           )}
         />
         
-        <Button 
-          type="submit" 
-          className="w-full" 
-          disabled={
-            isSubmitting || 
-            studentIdExists || 
-            isCheckingStudentId || 
-            !isValidStudentId(studentIdInput) ||
-            !form.getValues('name') ||
-            !isValidName(form.getValues('name')) ||
-            !form.getValues('campus') ||
-            !form.getValues('grade') ||
-            !form.getValues('section')
-          }
-        >
-          {isSubmitting ? 'Processing...' : 'Save Student'}
-        </Button>
+        {peopleInvolved ? (
+          <div className="flex justify-end gap-2">
+            <Button 
+              type="button" 
+              variant="outline"
+              onClick={handleCancel}
+              disabled={isSubmitting}
+            >
+              Cancel
+            </Button>
+            <Button 
+              type="submit" 
+              disabled={
+                isSubmitting || 
+                studentIdExists || 
+                isCheckingStudentId || 
+                !isValidStudentId(studentIdInput) ||
+                !form.getValues('name') ||
+                !isValidName(form.getValues('name')) ||
+                !form.getValues('campus') ||
+                !form.getValues('grade') ||
+                !form.getValues('section')
+              }
+            >
+              {isSubmitting ? 'Processing...' : 'Save Student'}
+            </Button>
+          </div>
+        ) : (
+          <div className="flex justify-end gap-2">
+            <Button 
+              type="button" 
+              variant="outline"
+              onClick={handleCancel}
+              disabled={isSubmitting}
+            >
+              Cancel
+            </Button>
+            <Button 
+              type="submit" 
+              disabled={
+                isSubmitting || 
+                studentIdExists || 
+                isCheckingStudentId || 
+                !isValidStudentId(studentIdInput) ||
+                !form.getValues('name') ||
+                !isValidName(form.getValues('name')) ||
+                !form.getValues('campus') ||
+                !form.getValues('grade') ||
+                !form.getValues('section')
+              }
+            >
+              {isSubmitting ? 'Processing...' : 'Save Student'}
+            </Button>
+          </div>
+        )}
       </form>
     </Form>
   );

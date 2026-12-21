@@ -7,6 +7,13 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
+
+.env
+
+env.example
+
+docs/
+
 node_modules
 dist
 dist-ssr
@@ -22,3 +29,20 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Supabase local secrets
+supabase/.env
+supabase/.temp/cli-latest
+supabase/.temp/gotrue-version
+supabase/.temp/pooler-url
+supabase/.temp/postgres-version
+supabase/.temp/project-ref
+supabase/.temp/rest-version
+supabase/.temp/storage-migration
+
+
+supabase/migrations_copy/
+backup
+sql
+
+postman

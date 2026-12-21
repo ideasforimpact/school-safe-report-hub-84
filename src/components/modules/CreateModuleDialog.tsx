@@ -37,6 +37,7 @@ const CreateModuleDialog = ({ module, isEdit = false, onSuccess, trigger }: Crea
     icon: '',
     level: '',
     url: '',
+    order: null as number | null,
     active: true
   });
   const { toast } = useToast();
@@ -48,6 +49,7 @@ const CreateModuleDialog = ({ module, isEdit = false, onSuccess, trigger }: Crea
         icon: module.icon || '',
         level: module.level || '',
         url: module.url || '',
+        order: module.order ?? null,
         active: module.active !== undefined ? module.active : true
       });
     } else {
@@ -56,6 +58,7 @@ const CreateModuleDialog = ({ module, isEdit = false, onSuccess, trigger }: Crea
         icon: '',
         level: '',
         url: '',
+        order: null,
         active: true
       });
     }
@@ -66,18 +69,23 @@ const CreateModuleDialog = ({ module, isEdit = false, onSuccess, trigger }: Crea
     setIsLoading(true);
 
     try {
-      const method = isEdit ? 'PUT' : 'POST';
-      const url = isEdit 
-        ? `manage-modules?id=${module?.id}` 
-        : 'manage-modules';
+      // Include module ID in body for edit operations (edge function determines create vs update based on id)
+      const requestBody = {
+        ...formData,
+        ...(isEdit && module?.id && { id: module.id })
+      };
 
-      const { data, error } = await supabase.functions.invoke(url, {
-        body: formData,
-        method
+      const { data, error } = await supabase.functions.invoke('manage-modules', {
+        body: requestBody
       });
 
       if (error) {
         throw error;
+      }
+
+      // Check if response indicates an error
+      if (data?.error) {
+        throw new Error(data.error);
       }
 
       toast({
@@ -89,11 +97,11 @@ const CreateModuleDialog = ({ module, isEdit = false, onSuccess, trigger }: Crea
       if (onSuccess) {
         onSuccess();
       }
-    } catch (error) {
+    } catch (error: unknown) {
       console.error(`Error ${isEdit ? 'updating' : 'creating'} module:`, error);
       toast({
         title: "Error",
-        description: `Failed to ${isEdit ? 'update' : 'create'} module`,
+        description: (error as Error)?.message || `Failed to ${isEdit ? 'update' : 'create'} module`,
         variant: "destructive",
       });
     } finally {
@@ -101,7 +109,7 @@ const CreateModuleDialog = ({ module, isEdit = false, onSuccess, trigger }: Crea
     }
   };
 
-  const handleInputChange = (field: string, value: string | boolean) => {
+  const handleInputChange = (field: string, value: string | boolean | number | null) => {
     setFormData(prev => ({
       ...prev,
       [field]: value
@@ -168,6 +176,26 @@ const CreateModuleDialog = ({ module, isEdit = false, onSuccess, trigger }: Crea
               value={formData.url}
               onChange={(e) => handleInputChange('url', e.target.value)}
               placeholder="Enter module URL"
+            />
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="order">Order (Optional)</Label>
+            <Input
+              id="order"
+              type="number"
+              value={formData.order ?? ''}
+              onChange={(e) => {
+                const inputValue = e.target.value;
+                if (inputValue === '') {
+                  handleInputChange('order', null);
+                } else {
+                  const numValue = parseInt(inputValue, 10);
+                  handleInputChange('order', isNaN(numValue) ? null : numValue);
+                }
+              }}
+              placeholder="Enter order number"
+              min="0"
             />
           </div>
 

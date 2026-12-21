@@ -33,6 +33,9 @@ import Support from './pages/Support';
 import Pricing from './pages/Pricing';
 import Blog from './pages/Blog';
 import NewsPage from './pages/NewsPage';
+import ComplianceDocumentsPage from './pages/ComplianceDocumentsPage';
+import PrivacyPolicy from './pages/PrivacyPolicy';
+import TermsOfService from './pages/TermsOfService';
 
 // Assessment pages
 import AssessmentsPage from './pages/AssessmentsPage';
@@ -47,8 +50,10 @@ import ClientManagement from './pages/ClientManagement';
 import ModulesPage from './pages/backoffice/ModulesPage';
 import BackofficeSettings from './pages/backoffice/BackofficeSettings';
 import BackofficeAnalytics from './pages/backoffice/BackofficeAnalytics';
+import ClientApiCallsPage from './pages/backoffice/ClientApiCallsPage';
 import AssessmentTemplatesManagementPage from './pages/backoffice/AssessmentTemplatesManagementPage';
 import BackofficeEduSafeResourcesPage from './pages/backoffice/BackofficeEduSafeResourcesPage';
+import BackofficeImportConfiguration from './pages/backoffice/BackofficeImportConfiguration';
 
 // EduSafe pages
 import EduSafeResourcesPage from './pages/edusafe/EduSafeResourcesPage';
@@ -91,6 +96,8 @@ const AppRoutes = () => {
       <Route path="/pricing" element={<Pricing />} />
       <Route path="/blog" element={<Blog />} />
       <Route path="/news" element={<NewsPage />} />
+      <Route path="/privacy-policy" element={<PrivacyPolicy />} />
+      <Route path="/terms-of-service" element={<TermsOfService />} />
       
       {/* Public form routes */}
       <Route path="/public-form/:formId" element={<PublicFormSubmissionPage />} />
@@ -114,6 +121,11 @@ const AppRoutes = () => {
           <ClientManagement />
         </RouteGuard>
       } />
+      <Route path="/backoffice/clients/:clientId/api-calls" element={
+        <RouteGuard requireAuth={true} isBackoffice={true}>
+          <ClientApiCallsPage />
+        </RouteGuard>
+      } />
       <Route path="/backoffice/modules" element={
         <RouteGuard requireAuth={true} isBackoffice={true}>
           <ModulesPage />
@@ -124,7 +136,7 @@ const AppRoutes = () => {
           <BackofficeEmployeeVerificationPage />
         </RouteGuard>
       } />
-      <Route path="/backoffice/employee-verification/employee/:employeeId" element={
+      <Route path="/backoffice/verification/employee/:employeeId" element={
         <RouteGuard requireAuth={true} isBackoffice={true}>
           <BackofficeEmployeeDocumentsPage />
         </RouteGuard>
@@ -137,6 +149,11 @@ const AppRoutes = () => {
       <Route path="/backoffice/analytics" element={
         <RouteGuard requireAuth={true} isBackoffice={true}>
           <BackofficeAnalytics />
+        </RouteGuard>
+      } />
+      <Route path="/backoffice/import-configuration" element={
+        <RouteGuard requireAuth={true} isBackoffice={true}>
+          <BackofficeImportConfiguration />
         </RouteGuard>
       } />
       <Route path="/backoffice/assessment-templates" element={
@@ -280,6 +297,13 @@ const AppRoutes = () => {
       <Route path="/settings" element={
         <RouteGuard requireAuth={true}>
           <SettingsPage />
+        </RouteGuard>
+      } />
+
+      {/* Compliance Documents */}
+      <Route path="/compliance-documents" element={
+        <RouteGuard requireAuth={true}>
+          <ComplianceDocumentsPage />
         </RouteGuard>
       } />
       <Route path="/forms" element={

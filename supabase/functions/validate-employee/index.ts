@@ -1,12 +1,36 @@
 
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.20.0";
+import { getSupabaseUrl, getSupabaseServiceRoleKey } from '../_shared/env.ts';
+import { validateIPWhitelist } from '../_shared/safe-school/ipValidator.ts';
 
 // Define CORS headers
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
+
+interface JWTPayload {
+  sub?: string;
+  role?: string;
+  [key: string]: unknown;
+}
+
+// Helper function to decode JWT payload
+function decodeJWTPayload(jwt: string): JWTPayload | null {
+  try {
+    const parts = jwt.split('.');
+    if (parts.length !== 3) return null;
+    const payload = parts[1];
+    // Add padding if needed for base64 decoding
+    const paddedPayload = payload + '='.repeat((4 - payload.length % 4) % 4);
+    const decoded = atob(paddedPayload);
+    return JSON.parse(decoded);
+  } catch (error) {
+    console.error('Error decoding JWT payload:', error);
+    return null;
+  }
+}
 
 serve(async (req) => {
   // Handle CORS preflight requests
@@ -17,18 +41,83 @@ serve(async (req) => {
   try {
     // Create Supabase admin client
     const supabaseAdmin = createClient(
-      Deno.env.get('SUPABASE_URL') ?? '',
-      Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
+      getSupabaseUrl(),
+      getSupabaseServiceRoleKey()
     );
     
     // Parse request body
     const { employeeId, clientId } = await req.json();
     
+    // Require a valid authenticated user JWT (anon / missing / expired client calls must re-login)
+    const authHeader = req.headers.get('Authorization');
+    if (!authHeader || !authHeader.replace('Bearer ', '').trim()) {
+      return new Response(
+        JSON.stringify({
+          valid: false,
+          isAuthenticated: false,
+          userId: null,
+          message: 'Your session is not authenticated. Please login again.',
+          code: 'MISSING_AUTH',
+        }),
+        { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
+      );
+    }
+
+    const token = authHeader.replace('Bearer ', '').trim();
+    const tokenPayload = decodeJWTPayload(token);
+    if (!tokenPayload) {
+      return new Response(
+        JSON.stringify({
+          valid: false,
+          isAuthenticated: false,
+          userId: null,
+          message: 'Your session is not authenticated. Please login again.',
+          code: 'INVALID_TOKEN',
+        }),
+        { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
+      );
+    }
+
+    const userId: string | null = tokenPayload.sub || null;
+    const isAuthenticated = tokenPayload.role === 'authenticated';
+
+    if (tokenPayload.role === 'anon') {
+      console.warn('🚫 validate-employee: Anonymous token detected, returning 401', tokenPayload);
+      return new Response(
+        JSON.stringify({
+          valid: false,
+          isAuthenticated: false,
+          userId,
+          message: 'Your session is not authenticated. Please login again.',
+          code: 'ANONYMOUS_TOKEN',
+        }),
+        { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
+      );
+    }
+
+    if (tokenPayload.role !== 'authenticated') {
+      console.warn('🚫 validate-employee: JWT role is not authenticated', {
+        role: tokenPayload.role,
+      });
+      return new Response(
+        JSON.stringify({
+          valid: false,
+          isAuthenticated: false,
+          userId,
+          message: 'Your session is not authenticated. Please login again.',
+          code: 'NOT_AUTHENTICATED_ROLE',
+        }),
+        { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
+      );
+    }
+    
     // Validate input
     if (!employeeId || !clientId) {
       return new Response(
         JSON.stringify({ 
-          valid: false, 
+          valid: false,
+          isAuthenticated: isAuthenticated,
+          userId: userId,
           message: 'Employee ID and Client ID are required' 
         }),
         { 
@@ -51,7 +140,9 @@ serve(async (req) => {
       console.log(`Client validation failed: ${clientError?.message || 'Client not found'}`);
       return new Response(
         JSON.stringify({ 
-          valid: false, 
+          valid: false,
+          isAuthenticated: isAuthenticated,
+          userId: userId,
           message: 'Client not found or inactive' 
         }),
         { 
@@ -65,7 +156,9 @@ serve(async (req) => {
       console.log('Client is not active');
       return new Response(
         JSON.stringify({ 
-          valid: false, 
+          valid: false,
+          isAuthenticated: isAuthenticated,
+          userId: userId,
           message: 'Client is not active' 
         }),
         { 
@@ -87,7 +180,9 @@ serve(async (req) => {
       console.log(`Employee validation failed: ${employeeError?.message || 'Employee not found'}`);
       return new Response(
         JSON.stringify({ 
-          valid: false, 
+          valid: false,
+          isAuthenticated: isAuthenticated,
+          userId: userId,
           message: 'Employee not found' 
         }),
         { 
@@ -101,7 +196,9 @@ serve(async (req) => {
       console.log('Employee is not active');
       return new Response(
         JSON.stringify({ 
-          valid: false, 
+          valid: false,
+          isAuthenticated: isAuthenticated,
+          userId: userId,
           message: 'Employee is not active' 
         }),
         { 
@@ -111,11 +208,39 @@ serve(async (req) => {
       );
     }
     
-    // If both client and employee are active, return success
+    // Validate IP whitelist - check if incoming request IP is allowed for this client
+    const url = new URL(req.url);
+    const ipValidation = await validateIPWhitelist(
+      supabaseAdmin,
+      req,
+      clientId,
+      url.pathname
+    );
+    
+    if (!ipValidation.allowed) {
+      console.log('IP not whitelisted for client:', clientId);
+      return new Response(
+        JSON.stringify({ 
+          valid: false,
+          isAuthenticated: isAuthenticated,
+          userId: userId,
+          message: 'Your IP address is not whitelisted for this client. Please contact your administrator to add your IP address to the whitelist.',
+          code: 'IP_NOT_WHITELISTED'
+        }),
+        { 
+          status: 403, 
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
+        }
+      );
+    }
+    
+    // If both client and employee are active, and IP is whitelisted, return success
     console.log('Employee validation successful');
     return new Response(
       JSON.stringify({ 
-        valid: true, 
+        valid: true,
+        isAuthenticated: isAuthenticated,
+        userId: userId,
         message: 'Employee validation successful' 
       }),
       { 
@@ -128,7 +253,9 @@ serve(async (req) => {
     console.error('Error in validate-employee function:', error);
     return new Response(
       JSON.stringify({ 
-        valid: false, 
+        valid: false,
+        isAuthenticated: false,
+        userId: null,
         message: 'Internal server error',
         error: error.message 
       }),

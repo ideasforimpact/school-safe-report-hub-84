@@ -2,10 +2,19 @@
 import { useState, useEffect } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext';
-import { 
+import {
   fetchModules,
   convertModulesToSidebarItems
 } from './sidebarConfig';
+import type { LucideIcon } from 'lucide-react';
+
+interface SidebarMenuItemData {
+  icon: LucideIcon | string;
+  label: string;
+  path: string;
+  allowed: boolean;
+  accessLevel?: Record<string, unknown>;
+}
 import SidebarMenuItem from './SidebarMenuItem';
 import ClientModulesList from './ClientModulesList';
 import { useEmployeeStore } from '@/store/EmployeeContext';
@@ -17,7 +26,7 @@ const SidebarContent = () => {
   const { user, isSaasOwner } = useAuth();
   const { state: employeeState } = useEmployeeStore();
   const configuredModules = getConfiguredModules(employeeState);
-  const [dynamicMenuItems, setDynamicMenuItems] = useState<any[]>([]);
+  const [dynamicMenuItems, setDynamicMenuItems] = useState<SidebarMenuItemData[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [hasInitialized, setHasInitialized] = useState(false);
   
@@ -34,13 +43,11 @@ const SidebarContent = () => {
     }
   }, [isSaasOwner, user, location.pathname, navigate]);
   
-  // Use cached modules from Redux store instead of fetching every time
+  // Re-render sidebar whenever Redux's configuredModules changes.
+  // (Backoffice modules are refreshed by useRefreshBackofficeModules on every
+  // backoffice route load — the sidebar must reflect those updates without
+  // being short-circuited by a one-shot init flag.)
   useEffect(() => {
-    // Skip if already initialized to prevent re-fetching
-    if (hasInitialized) {
-      return;
-    }
-    
     console.log('SidebarContent Debug:', {
       isSaasOwner,
       isBackofficeRoute,
@@ -122,7 +129,7 @@ const SidebarContent = () => {
       setHasInitialized(true);
     }
     
-  }, [isSaasOwner, isBackofficeRoute, user, isProviderAuthenticated, configuredModules, hasInitialized]);
+  }, [isSaasOwner, isBackofficeRoute, user, isProviderAuthenticated, configuredModules, location.pathname]);
 
   // Determine if a path is active, and add '/backoffice' prefix for SaaS owners
   const isActive = (path: string) => {
@@ -158,8 +165,8 @@ const SidebarContent = () => {
   }
 
   return (
-    <div className="flex-1 py-6">
-      <nav className="px-2">
+    <div className="flex-1 min-h-0 py-6 pr-1">
+      <nav className="px-2 pb-6">
         <ul className="space-y-5">
           {dynamicMenuItems
             .filter(item => item.allowed)

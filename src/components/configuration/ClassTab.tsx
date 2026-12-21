@@ -15,6 +15,10 @@ import { Plus, Pencil, Trash2, Loader2, Search, X } from 'lucide-react';
 import { ClassItem, CampusItem } from '@/contexts/types';
 import { EditDialog } from './EditDialog';
 import { toast } from 'sonner';
+import { incidentReferenceService, IncidentReferenceCheck } from '@/services/incident/incidentReferenceService';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
+import { useAuth } from '@/contexts/auth/useAuth';
+import { useLang } from '@/hooks/useLang';
 import {
   Select,
   SelectContent,
@@ -32,6 +36,7 @@ interface ClassTabProps {
   deleteClass: (id: string) => void;
   sections: Array<{ id: string, name: string, classId: string }>;
   loading?: boolean;
+  canCreate?: boolean;
 }
 
 export const ClassTab = ({ 
@@ -41,8 +46,11 @@ export const ClassTab = ({
   updateClass, 
   deleteClass,
   sections,
-  loading = false
+  loading = false,
+  canCreate = true,
 }: ClassTabProps) => {
+  const { employeeData } = useAuth();
+  const { structure: s } = useLang();
   const [newClass, setNewClass] = useState('');
   const [selectedCampusId, setSelectedCampusId] = useState<string>('');
   const [editingClass, setEditingClass] = useState<{id: string, name: string, campusId: string} | null>(null);
@@ -51,10 +59,43 @@ export const ClassTab = ({
   const [filterCampusId, setFilterCampusId] = useState<string>('');
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 10;
+  const [gradeReferences, setGradeReferences] = useState<Record<string, IncidentReferenceCheck>>({});
 
-  // Validation function for grade name (alphanumeric only, max 20 characters)
+  // Pre-load reference info so we can disable delete button for linked grades
+  useEffect(() => {
+    const clientId = employeeData?.clientId || employeeData?.client_id;
+    if (!clientId || classes.length === 0) {
+      setGradeReferences({});
+      return;
+    }
+
+    let isCancelled = false;
+
+    const fetchReferences = async () => {
+      try {
+        const map = await incidentReferenceService.checkBatchReferences(
+          classes.map((cls) => ({ type: 'grade' as const, id: cls.id })),
+          clientId
+        );
+
+        if (isCancelled) return;
+
+        setGradeReferences(map);
+      } catch (error) {
+        console.error('Error preloading grade reference info:', error);
+      }
+    };
+
+    fetchReferences();
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [classes, employeeData]);
+
+  // Validation: allow any characters, max 10 length
   const isValidGradeName = (name: string) => {
-    const nameRegex = /^[a-zA-Z0-9\s]{1,20}$/;
+    const nameRegex = /^.{1,10}$/;
     return nameRegex.test(name);
   };
 
@@ -73,43 +114,60 @@ export const ClassTab = ({
     const gradeName = newClass.trim();
     
     if (!gradeName) {
-      toast.error("Grade name cannot be empty");
+      toast.error(`${s.grade} name cannot be empty`);
       return;
     }
     
     if (!isValidGradeName(gradeName)) {
-      toast.error("Grade name can only contain letters, numbers, and spaces (max 20 characters)");
+      toast.error(`${s.grade} name can be up to 10 characters`);
       return;
     }
     
     if (!selectedCampusId) {
-      toast.error("Please select a campus for this grade");
+      toast.error(`Please select a ${s.campus.toLowerCase()} for this ${s.grade.toLowerCase()}`);
       return;
     }
     
     if (isDuplicateGradeName(gradeName, selectedCampusId)) {
-      toast.error("A grade with this name already exists in the selected campus");
+      toast.error(`A ${s.grade.toLowerCase()} with this name already exists in the selected ${s.campus.toLowerCase()}`);
       return;
     }
     
     addClass(selectedCampusId, gradeName);
     setNewClass('');
-    toast.success("Grade added successfully");
+    // toast.success("Grade added successfully");
   };
 
-  const handleClassDelete = (id: string) => {
+  const handleClassDelete = async (id: string) => {
+    if (!canCreate) return;
     const hasSections = sections.some(section => section.classId === id);
     
     if (hasSections) {
-      toast.error("Cannot delete grade with associated sections. Remove the sections first.");
+      toast.error(`Cannot delete ${s.grade.toLowerCase()} with associated ${s.sectionPlural.toLowerCase()}. Remove the ${s.sectionPlural.toLowerCase()} first.`);
       return;
+    }
+
+    // Check if grade is linked to students
+    const clientId = employeeData?.clientId || employeeData?.client_id;
+    if (clientId) {
+      try {
+        const refInfo = await incidentReferenceService.checkGradeReferences(id, clientId);
+        if (refInfo.hasReferences) {
+          toast.error(refInfo.message || `This grade is linked to ${refInfo.count} student(s) and cannot be deleted.`);
+          return;
+        }
+      } catch (error) {
+        console.error('Error checking grade references:', error);
+        // Continue with deletion if check fails (fail open)
+      }
     }
     
     deleteClass(id);
-    toast.success("Grade deleted successfully");
+    // toast.success("Grade deleted successfully");
   };
 
   const handleEditOpen = (cls: ClassItem) => {
+    if (!canCreate) return;
     console.log("Opening edit dialog for class:", cls);
     setEditingClass({
       id: cls.id,
@@ -123,35 +181,34 @@ export const ClassTab = ({
     const gradeName = updatedName.trim();
     
     if (!gradeName) {
-      toast.error("Grade name cannot be empty");
+      toast.error(`${s.grade} name cannot be empty`);
       return;
     }
     
     if (!isValidGradeName(gradeName)) {
-      toast.error("Grade name can only contain letters, numbers, and spaces (max 20 characters)");
+      toast.error(`${s.grade} name can be up to 10 characters`);
       return;
     }
     
     if (editingClass) {
       if (!editingClass.campusId) {
-        toast.error("Please select a campus for this grade");
+        toast.error(`Please select a ${s.campus.toLowerCase()} for this ${s.grade.toLowerCase()}`);
         return;
       }
       
       if (isDuplicateGradeName(gradeName, editingClass.campusId, editingClass.id)) {
-        toast.error("A grade with this name already exists in the selected campus");
+        toast.error(`A ${s.grade.toLowerCase()} with this name already exists in the selected ${s.campus.toLowerCase()}`);
         return;
       }
       
       console.log("Updating class:", editingClass.id, editingClass.campusId, gradeName);
       updateClass(editingClass.id, editingClass.campusId, gradeName);
       handleEditClose();
-      toast.success("Grade updated successfully");
+      // toast.success("Grade updated successfully");
     }
   };
 
   const handleEditClose = () => {
-    console.log("Closing edit dialog");
     setIsEditDialogOpen(false);
     setEditingClass(null);
   };
@@ -207,20 +264,21 @@ export const ClassTab = ({
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Grade Management</CardTitle>
-        <CardDescription>Add, edit, or remove grades/classes for each campus</CardDescription>
+        <CardTitle>{s.grade} Management</CardTitle>
+        <CardDescription>Add, edit, or remove {s.gradePlural.toLowerCase()} for each {s.campus.toLowerCase()}</CardDescription>
       </CardHeader>
       <CardContent>
+        {canCreate && (
         <form onSubmit={handleClassAdd} className="flex gap-4 mb-6 flex-col sm:flex-row">
           <div className="flex-1">
-            <Label htmlFor="campus-select" className="mb-2 block">Campus</Label>
+            <Label htmlFor="campus-select" className="mb-2 block">{s.campus}</Label>
             <Select value={selectedCampusId} onValueChange={setSelectedCampusId}>
               <SelectTrigger id="campus-select" className="w-full">
-                <SelectValue placeholder="Select a Campus" />
+                <SelectValue placeholder={`Select a ${s.campus}`} />
               </SelectTrigger>
               <SelectContent>
                 {campuses.length === 0 ? (
-                  <SelectItem value="no-campuses" disabled>No campuses available</SelectItem>
+                  <SelectItem value="no-campuses" disabled>No {s.campusPlural.toLowerCase()} available</SelectItem>
                 ) : (
                   campuses.map((campus) => (
                     <SelectItem key={campus.id} value={campus.id}>{campus.name}</SelectItem>
@@ -230,20 +288,20 @@ export const ClassTab = ({
             </Select>
           </div>
           <div className="flex-1">
-            <Label htmlFor="grade-input" className="mb-2 block">Grade Name</Label>
+            <Label htmlFor="grade-input" className="mb-2 block">{s.grade} Name</Label>
             <Input
               id="grade-input"
-              placeholder="New grade name (e.g., Grade 5)"
+              placeholder={`New ${s.grade.toLowerCase()} name`}
               value={newClass}
               onChange={(e) => setNewClass(e.target.value)}
-              maxLength={20}
+              maxLength={10}
               className={newClass && !isValidGradeName(newClass) ? 'border-red-500' : ''}
             />
             {newClass && !isValidGradeName(newClass) && (
-              <p className="text-xs text-red-500 mt-1">Grade name can only contain letters, numbers, and spaces (max 20 characters)</p>
+              <p className="text-xs text-red-500 mt-1">{s.grade} name can be up to 10 characters</p>
             )}
             {newClass && selectedCampusId && isDuplicateGradeName(newClass, selectedCampusId) && (
-              <p className="text-xs text-red-500 mt-1">A grade with this name already exists in the selected campus</p>
+              <p className="text-xs text-red-500 mt-1">A {s.grade.toLowerCase()} with this name already exists in the selected {s.campus.toLowerCase()}</p>
             )}
           </div>
           <div className="self-end">
@@ -258,19 +316,20 @@ export const ClassTab = ({
                 </>
               ) : (
                 <>
-                  <Plus className="mr-2 h-4 w-4" /> Add Grade
+                  <Plus className="mr-2 h-4 w-4" /> Add {s.grade}
                 </>
               )}
             </Button>
           </div>
         </form>
+        )}
 
         {/* Filter Section */}
         <div className="flex gap-4 mb-4">
           <div className="relative flex-1">
             <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground" />
             <Input
-              placeholder="Search grades..."
+              placeholder={`Search ${s.gradePlural.toLowerCase()}...`}
               value={searchFilter}
               onChange={(e) => setSearchFilter(e.target.value)}
               className="pl-10 pr-10"
@@ -286,12 +345,15 @@ export const ClassTab = ({
             )}
           </div>
           <div className="w-48">
-            <Select value={filterCampusId} onValueChange={setFilterCampusId}>
+            <Select
+              value={filterCampusId || 'all'}
+              onValueChange={(value) => setFilterCampusId(value === 'all' ? '' : value)}
+            >
               <SelectTrigger>
-                <SelectValue placeholder="Filter by campus" />
+                <SelectValue placeholder={`Filter by ${s.campus.toLowerCase()}`} />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="">All campuses</SelectItem>
+                <SelectItem value="all">All {s.campusPlural.toLowerCase()}</SelectItem>
                 {campuses.map((campus) => (
                   <SelectItem key={campus.id} value={campus.id}>
                     {campus.name}
@@ -311,42 +373,43 @@ export const ClassTab = ({
         {/* Results Info */}
         {(searchFilter || filterCampusId) && (
           <div className="mb-4 text-sm text-muted-foreground">
-            Showing {filteredClasses.length} of {classes.length} grades
+            Showing {filteredClasses.length} of {classes.length} {s.gradePlural.toLowerCase()}
           </div>
         )}
         
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead>Grade/Class Name</TableHead>
-              <TableHead>Campus</TableHead>
-              <TableHead className="w-[100px]">Actions</TableHead>
+              <TableHead>{s.campus}</TableHead>
+              <TableHead>{s.grade} Name</TableHead>
+              {canCreate && <TableHead className="w-[100px]">Actions</TableHead>}
             </TableRow>
           </TableHeader>
           <TableBody>
             {loading ? (
               <TableRow>
-                <TableCell colSpan={3} className="text-center py-4">
+                <TableCell colSpan={canCreate ? 3 : 2} className="text-center py-4">
                   <div className="flex items-center justify-center">
                     <Loader2 className="h-6 w-6 animate-spin mr-2" />
-                    <span>Loading grades...</span>
+                    <span>Loading {s.gradePlural.toLowerCase()}...</span>
                   </div>
                 </TableCell>
               </TableRow>
             ) : filteredClasses.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={3} className="text-center py-4 text-muted-foreground">
-                  {classes.length === 0 
-                    ? "No grades available. Add your first grade above."
-                    : "No grades match your search criteria."
+                <TableCell colSpan={canCreate ? 3 : 2} className="text-center py-4 text-muted-foreground">
+                  {classes.length === 0
+                    ? `No ${s.gradePlural.toLowerCase()} available. Add your first ${s.grade.toLowerCase()} above.`
+                    : `No ${s.gradePlural.toLowerCase()} match your search criteria.`
                   }
                 </TableCell>
               </TableRow>
             ) : (
               paginatedClasses.map((cls) => (
                 <TableRow key={cls.id}>
-                  <TableCell>{cls.name}</TableCell>
                   <TableCell>{getCampusName(cls.campusId)}</TableCell>
+                  <TableCell>{cls.name}</TableCell>
+                  {canCreate && (
                   <TableCell>
                     <div className="flex gap-2">
                       <Button 
@@ -358,16 +421,62 @@ export const ClassTab = ({
                         <Pencil className="h-4 w-4" />
                       </Button>
                       
-                      <Button 
-                        variant="ghost" 
-                        size="icon" 
-                        onClick={() => handleClassDelete(cls.id)}
-                        disabled={loading}
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
+                      {(() => {
+                        const refInfo = gradeReferences[cls.id];
+                        const isLinked = refInfo?.hasReferences || false;
+                        const message = refInfo?.message || '';
+
+                        if (isLinked) {
+                          return (
+                            <TooltipProvider>
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <span className="inline-flex">
+                                    <Button 
+                                      variant="ghost" 
+                                      size="icon"
+                                      disabled={true}
+                                      aria-disabled="true"
+                                      onClick={(e) => {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                      }}
+                                      className="text-red-400 hover:text-red-400 hover:bg-transparent cursor-not-allowed opacity-60"
+                                    >
+                                      <Trash2 className="h-4 w-4" />
+                                    </Button>
+                                  </span>
+                                </TooltipTrigger>
+                                <TooltipContent 
+                                  side="left" 
+                                  align="center" 
+                                  sideOffset={8} 
+                                  className="max-w-xs whitespace-normal text-left"
+                                >
+                                  <p className="text-xs leading-snug text-left">
+                                    {message}
+                                  </p>
+                                </TooltipContent>
+                              </Tooltip>
+                            </TooltipProvider>
+                          );
+                        }
+
+                        return (
+                          <Button 
+                            variant="ghost" 
+                            size="icon" 
+                            onClick={() => handleClassDelete(cls.id)}
+                            disabled={loading}
+                            className="text-red-600 hover:text-red-700 hover:bg-red-50"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                        );
+                      })()}
                     </div>
                   </TableCell>
+                  )}
                 </TableRow>
               ))
             )}
@@ -428,27 +537,27 @@ export const ClassTab = ({
         )}
 
         {/* Edit Dialog */}
-        {editingClass && (
+        {editingClass && canCreate && (
           <EditDialog
-            title="Edit Grade"
-            description="Update the grade details below"
-            fieldLabel="Grade name"
+            title={`Edit ${s.grade}`}
+            description={`Update the ${s.grade.toLowerCase()} details below`}
+            fieldLabel={`${s.grade} name`}
             value={editingClass.name}
-            open={isEditDialogOpen}
+            open={isEditDialogOpen && canCreate}
             onOpenChange={setIsEditDialogOpen}
             onChange={(value) => {
               setEditingClass(prev => prev ? { ...prev, name: value } : null);
             }}
             onSave={handleEditSave}
             onClose={handleEditClose}
-            maxLength={20}
+            maxLength={10}
             validationFunction={isValidGradeName}
-            validationMessage="Grade name can only contain letters, numbers, and spaces (max 20 characters)"
+            validationMessage={`${s.grade} name can be up to 10 characters`}
             isRequired={true}
             extraFields={[
               {
                 type: "select",
-                label: "Campus",
+                label: s.campus,
                 options: campuses.map(campus => ({ value: campus.id, label: campus.name })),
                 value: editingClass.campusId,
                 onChange: handleCampusChange

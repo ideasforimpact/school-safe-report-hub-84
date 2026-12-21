@@ -1,10 +1,10 @@
-
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Search } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/auth/useAuth';
 import { toast } from 'sonner';
+import { useRealTimeSubHook } from '@/hooks/useRealTimeSubHook';
 
 interface Employee {
   id: string;
@@ -17,12 +17,14 @@ interface AssignmentSectionProps {
   owner: string;
   onSelectChange: (name: string, value: string) => void;
   isLoading?: boolean;
+  employees?: Employee[];
 }
 
 const AssignmentSection: React.FC<AssignmentSectionProps> = ({
   owner,
   onSelectChange,
-  isLoading = false
+  isLoading = false,
+  employees: propEmployees
 }) => {
   const { employeeData } = useAuth();
   const [employees, setEmployees] = useState<Employee[]>([]);
@@ -30,11 +32,18 @@ const AssignmentSection: React.FC<AssignmentSectionProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearching, setIsSearching] = useState(false);
   
-  // Fetch employees based on client_id
+  // Update local employees state when prop changes
   useEffect(() => {
-    const fetchEmployees = async () => {
+    if (propEmployees && propEmployees.length > 0) {
+      setEmployees(propEmployees);
+      setIsLoadingEmployees(false);
+    }
+  }, [propEmployees]);
+
+  // Fetch employees based on client_id - only if not provided by prop
+    const fetchEmployees = useCallback(async () => {
+      if (propEmployees && propEmployees.length > 0) return;
       if (!employeeData?.clientId) {
-        console.log('No client ID available for fetching employees');
         setIsLoadingEmployees(false);
         return;
       }
@@ -43,42 +52,59 @@ const AssignmentSection: React.FC<AssignmentSectionProps> = ({
         setIsLoadingEmployees(true);
         console.log('Fetching employees for client:', employeeData.clientId);
 
-        const { data: employeesData, error } = await supabase
+        const { data, error } = await supabase
           .from('employees')
           .select('id, first_name, last_name, email')
           .eq('client_id', employeeData.clientId)
-          .eq('status', true); // Only active employees
+          .eq('status', true)
+          .eq('is_secondary_super_admin', false)
+          .not('email', 'is', null)
+          .neq('email', '');
 
-        if (error) {
-          console.error('Error fetching employees:', error);
-          toast.error('Failed to load employees');
-          return;
-        }
+        if (error) throw error;
 
-        console.log('Fetched employees:', employeesData);
-        const mappedEmployees = employeesData.map(emp => ({
-          id: emp.id,
-          firstName: emp.first_name,
-          lastName: emp.last_name,
-          email: emp.email
-        }));
-        
-        setEmployees(mappedEmployees);
-      } catch (error) {
-        console.error('Error fetching employees:', error);
+        setEmployees(
+          data.map(emp => ({
+            id: emp.id,
+            firstName: emp.first_name,
+            lastName: emp.last_name,
+            email: emp.email || '',
+          }))
+        );
+      } catch (err) {
+        console.error(err);
         toast.error('Failed to load employees');
       } finally {
         setIsLoadingEmployees(false);
       }
-    };
+    }, [employeeData?.clientId, propEmployees]);
 
-    fetchEmployees();
-  }, [employeeData?.clientId]);
-  
-  // Find the selected employee
+    useEffect(() => {
+      if (!propEmployees || propEmployees.length === 0) {
+        fetchEmployees();
+      }
+    }, [fetchEmployees, propEmployees]);
+
+    const handleEmployeesRealtime = useCallback(async () => {
+      console.log('real time update', employeeData?.clientId);
+      if (!propEmployees || propEmployees.length === 0) {
+        await fetchEmployees();
+      }
+    }, [fetchEmployees, employeeData?.clientId, propEmployees]);
+
+    useRealTimeSubHook({
+      channelName: 'employees-realtime',
+      events: '*',
+      table: 'employees',
+      enabled: !propEmployees || propEmployees.length === 0,
+      onPayload: handleEmployeesRealtime,
+    });
+
   const selectedEmployee = employees.find(emp => emp.id === owner);
-  const selectedEmployeeDisplay = selectedEmployee 
-    ? `${selectedEmployee.firstName} ${selectedEmployee.lastName} (${selectedEmployee.email})` 
+  const selectedEmployeeDisplay = selectedEmployee
+    ? `${selectedEmployee.firstName} ${selectedEmployee.lastName}${
+        selectedEmployee.email ? ` (${selectedEmployee.email})` : ''
+      }`
     : '';
 
   const handleEmployeeSearch = (value: string) => {
@@ -95,10 +121,14 @@ const AssignmentSection: React.FC<AssignmentSectionProps> = ({
   // Filter employees based on search query
   const filteredEmployees = searchQuery
     ? employees.filter(employee => {
-        const fullName = `${employee.firstName} ${employee.lastName}`;
+        const fullName = `${employee.firstName || ''} ${employee.lastName || ''}`;
+        const email = employee.email || '';
         const searchTerm = searchQuery.toLowerCase();
-        return fullName.toLowerCase().includes(searchTerm) || 
-               employee.email.toLowerCase().includes(searchTerm);
+
+        return (
+          fullName.toLowerCase().includes(searchTerm) ||
+          email.toLowerCase().includes(searchTerm)
+        );
       })
     : employees;
 

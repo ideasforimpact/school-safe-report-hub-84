@@ -6,10 +6,12 @@ import {
   SetLoadingAction,
   SetErrorAction,
   SetClientIdAction,
+  SetSwitchContextAction,
+  ResetSwitchContextAction,
   ResetEmployeeAction,
   SetLogoutStateAction
 } from './types';
-import { EmployeeData } from './types';
+import { EmployeeData, Module } from './types';
 
 export const setEmployeeData = (employeeData: EmployeeData | null): SetEmployeeDataAction => {
   return {
@@ -18,7 +20,7 @@ export const setEmployeeData = (employeeData: EmployeeData | null): SetEmployeeD
   };
 };
 
-export const setConfiguredModules = (modules: any[]): SetConfiguredModulesAction => {
+export const setConfiguredModules = (modules: Module[]): SetConfiguredModulesAction => {
   return {
     type: EmployeeActionTypes.SET_CONFIGURED_MODULES,
     payload: modules
@@ -43,6 +45,25 @@ export const setClientId = (clientId: string | null): SetClientIdAction => {
   return {
     type: EmployeeActionTypes.SET_CLIENT_ID,
     payload: clientId
+  };
+};
+
+export const setSwitchContext = (payload: {
+  homeClientId: string | null;
+  activeClientId: string | null;
+  isSwitchedContext: boolean;
+  clientManagementReadOnly: boolean;
+  switchedAccessLevel?: 'R' | 'W/R';
+}): SetSwitchContextAction => {
+  return {
+    type: EmployeeActionTypes.SET_SWITCH_CONTEXT,
+    payload
+  };
+};
+
+export const resetSwitchContext = (): ResetSwitchContextAction => {
+  return {
+    type: EmployeeActionTypes.RESET_SWITCH_CONTEXT
   };
 };
 

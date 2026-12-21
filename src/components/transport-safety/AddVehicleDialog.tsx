@@ -1,10 +1,11 @@
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { StatusSwitch } from '@/components/ui/status-switch';
 import { useForm, SubmitHandler } from 'react-hook-form';
 import { useTransportSafety } from '@/contexts/transport-safety/TransportSafetyContext';
 import { Vehicle } from '@/types/transportSafety';
@@ -12,18 +13,24 @@ import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
 import { Loader2, AlertCircle } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { getLatestVerificationLog, findVerificationField } from '@/utils/transport-safety/documentStatusUtils';
+import { VEHICLE_REGISTRATION_REGEX } from '@/utils/transport-safety/vehicleRegistrationValidation';
+import { useVehicleTypes } from '@/hooks/useVehicleTypes';
+import { DuplicateRegistrationError, isRegistrationNumberTaken } from '@/services/transport-safety/vehicleService';
 
 interface AddVehicleDialogProps {
   open: boolean;
   onClose: () => void;
+  onSuccess?: () => void;
   vehicle?: Vehicle; // Optional vehicle for edit mode
 }
 
 type VehicleFormData = Omit<Vehicle, 'id' | 'createdAt' | 'updatedAt' | 'documents'>;
 
-const AddVehicleDialog: React.FC<AddVehicleDialogProps> = ({ open, onClose, vehicle }) => {
+const AddVehicleDialog: React.FC<AddVehicleDialogProps> = ({ open, onClose,onSuccess, vehicle }) => {
   const { addVehicle, updateVehicle, vehicles } = useTransportSafety();
   const { employeeData } = useAuth();
+  const { vehicleTypes, loading: vehicleTypesLoading } = useVehicleTypes();
   const [error, setError] = useState<string | null>(null);
   const [registrationNumberError, setRegistrationNumberError] = useState<string | null>(null);
   
@@ -32,24 +39,49 @@ const AddVehicleDialog: React.FC<AddVehicleDialogProps> = ({ open, onClose, vehi
   const { register, handleSubmit, formState: { errors, isValid, isSubmitting }, reset, setValue, watch } = useForm<VehicleFormData>({
     defaultValues: {
       registrationNumber: '',
-      type: 'bus',
+      type: 'other',
+      typeId: undefined,
+      internalVehicleName: '',
       make: '',
       model: '',
-      year: new Date().getFullYear(),
+      year: null,
       status: 'active',
       driver: '',
       route: '',
       capacity: undefined,
       clientId: employeeData?.clientId,
       employeeId: employeeData?.id
-    }
+    },
+    mode: 'onChange' // Validate on change so we can enable/disable submit button based on validity
   });
+
+  const resetForm = useCallback(() => {
+    reset({
+      registrationNumber: '',
+      type: 'other',
+      typeId: undefined,
+      internalVehicleName: '',
+      make: '',
+      model: '',
+      year: null,
+      status: 'active',
+      driver: '',
+      route: '',
+      capacity: undefined,
+      clientId: employeeData?.clientId,
+      employeeId: employeeData?.id
+    });
+    setError(null);
+    setRegistrationNumberError(null);
+  }, [reset, employeeData?.clientId, employeeData?.id]);
 
   // Populate form when vehicle is provided (edit mode)
   useEffect(() => {
     if (vehicle && open) {
-      setValue('registrationNumber', vehicle.registrationNumber);
+      setValue('registrationNumber', vehicle.registrationNumber?.toUpperCase?.() || vehicle.registrationNumber);
       setValue('type', vehicle.type);
+      setValue('typeId', vehicle.typeId);
+      setValue('internalVehicleName', vehicle.internalVehicleName || '');
       setValue('make', vehicle.make);
       setValue('model', vehicle.model);
       setValue('year', vehicle.year);
@@ -62,14 +94,50 @@ const AddVehicleDialog: React.FC<AddVehicleDialogProps> = ({ open, onClose, vehi
     }
   }, [vehicle, open, setValue]);
 
-  // Reset form when dialog closes
+  // Check the registration number against the server as soon as it's a valid
+  // format, so a duplicate is flagged before the user fills the rest of the form.
+  // Fails open: if the lookup errors, the `create` guard still rejects duplicates.
+  const watchedRegistrationNumber = watch('registrationNumber');
+  const [duplicateRegistrationError, setDuplicateRegistrationError] = useState<string | null>(null);
+  const [isCheckingRegistration, setIsCheckingRegistration] = useState(false);
+  const registrationCheckIdRef = useRef(0);
+
   useEffect(() => {
-    if (!open) {
-      reset();
-      setError(null);
-      setRegistrationNumberError(null);
+    const checkId = ++registrationCheckIdRef.current;
+    setDuplicateRegistrationError(null);
+    setIsCheckingRegistration(false);
+
+    const value = (watchedRegistrationNumber || '').trim();
+    const clientId = employeeData?.clientId;
+    if (!open || isEditMode || !clientId || !VEHICLE_REGISTRATION_REGEX.test(value)) return;
+
+    setIsCheckingRegistration(true);
+    const timer = setTimeout(async () => {
+      try {
+        const taken = await isRegistrationNumberTaken(value, clientId);
+        if (checkId !== registrationCheckIdRef.current) return;
+        if (taken) {
+          setDuplicateRegistrationError(`A vehicle with registration number ${value.toUpperCase()} already exists.`);
+        }
+      } catch (err) {
+        console.error('Failed to check registration number:', err);
+      } finally {
+        if (checkId === registrationCheckIdRef.current) setIsCheckingRegistration(false);
+      }
+    }, 400);
+
+    return () => clearTimeout(timer);
+  }, [watchedRegistrationNumber, open, isEditMode, employeeData?.clientId]);
+
+  // Reset the form on close and when opening a new Add dialog to clear old values.
+  const wasOpenRef = useRef(open);
+  useEffect(() => {
+    const justOpened = open && !wasOpenRef.current;
+    if (!open || (justOpened && !vehicle)) {
+      resetForm();
     }
-  }, [open, reset]);
+    wasOpenRef.current = open;
+  }, [open, vehicle, resetForm]);
 
   const onSubmit: SubmitHandler<VehicleFormData> = async (data) => {
     setError(null); // Clear any previous errors
@@ -96,55 +164,43 @@ const AddVehicleDialog: React.FC<AddVehicleDialogProps> = ({ open, onClose, vehi
         setError('Registration number is required');
         return;
       }
-
-      if (!data.make?.trim()) {
-        setError('Make is required');
+      if (!data.internalVehicleName?.trim()) {
+        setError('Internal vehicle name is required');
         return;
       }
-
-      if (!data.model?.trim()) {
-        setError('Model is required');
+      if (!data.typeId) {
+        setError('Vehicle type is required');
         return;
       }
-
-      if (!data.driver?.trim()) {
-        setError('Driver name is required');
-        return;
-      }
-
-      if (!data.route?.trim()) {
-        setError('Route is required');
-        return;
-      }
-
-        // Ensure numeric values are properly converted from strings or set to null if empty
-        const yearValue = data.year ? Number(data.year) : null;
-        const capacityValue = data.capacity ? Number(data.capacity) : null;
-        
-      if (!yearValue || yearValue < 1980 || yearValue > new Date().getFullYear() + 1) {
-        setError('Year is required and must be between 1980 and ' + (new Date().getFullYear() + 1));
-          return;
-        }
+      // Ensure numeric values are properly converted from strings or set to null if empty
+      // For add mode, we only require registration number. Use defaults for the rest.
+      // Handle null, undefined, or falsy values as null
+      const yearValue = null;
+      const capacityValue = data.capacity ? Number(data.capacity) : null;
 
       // Prepare the payload with proper data transformation
       const vehicleData = {
         registrationNumber: data.registrationNumber.trim(),
-        type: data.type,
-        make: data.make.trim(),
-        model: data.model.trim(),
-          year: yearValue,
-        driver: data.driver.trim(),
-        route: data.route.trim(),
-          capacity: capacityValue,
-        status: data.status,
-          clientId: employeeData.clientId, // Always use the current client's ID
-          employeeId: employeeData?.id // Use logged-in employee's ID
+        type: data.type || 'other',
+        typeId: data.typeId,
+        internalVehicleName: (data.internalVehicleName || '').trim(),
+        make: (data.make || '').trim(),
+        model: (data.model || '').trim(),
+        year: null,
+        driver: (data.driver || '').trim(),
+        route: (data.route || '').trim(),
+        capacity: capacityValue,
+        status: data.status || 'active',
+        clientId: employeeData.clientId, // Always use the current client's ID
+        employeeId: employeeData?.id // Use logged-in employee's ID
       };
 
       console.log('Sending vehicle data:', {
         mode: isEditMode ? 'UPDATE' : 'CREATE',
         vehicleId: isEditMode ? vehicle?.id : 'NEW',
         payload: vehicleData,
+        rawFormData: data,
+        yearValue: yearValue,
         employeeData: {
           clientId: employeeData.clientId,
           employeeId: employeeData?.id
@@ -153,17 +209,27 @@ const AddVehicleDialog: React.FC<AddVehicleDialogProps> = ({ open, onClose, vehi
 
       if (isEditMode && vehicle) {
         console.log('Updating vehicle with ID:', vehicle.id);
-        await updateVehicle(vehicle.id, vehicleData);
-        toast.success('Vehicle updated successfully');
+        // Only include `status` in the update when it actually changed — the vehicles
+        // edge function does an extra lookup + maintenance-history bookkeeping whenever
+        // `status` is present, so sending it unchanged on every unrelated edit would pay
+        // that cost for nothing (and widen the window for the status-transition race).
+        const { status, ...vehicleDataWithoutStatus } = vehicleData;
+        const updatePayload = status !== vehicle.status ? vehicleData : vehicleDataWithoutStatus;
+        await updateVehicle(vehicle.id, updatePayload);
+        // toast.success('Vehicle updated successfully');
       } else {
         console.log('Creating new vehicle');
         await addVehicle(vehicleData);
-        toast.success('Vehicle added successfully');
+        // toast.success('Vehicle added successfully');
       }
-      
+      onSuccess?.();
       reset();
       onClose();
     } catch (error) {
+      if (error instanceof DuplicateRegistrationError) {
+        setError(error.message);
+        return;
+      }
       console.error('Error saving vehicle:', error);
       setError(`Failed to ${isEditMode ? 'update' : 'add'} vehicle. Please try again.`);
     }
@@ -190,36 +256,41 @@ const AddVehicleDialog: React.FC<AddVehicleDialogProps> = ({ open, onClose, vehi
               <Label htmlFor="registrationNumber">Registration Number<span className="text-red-500">*</span></Label>
               <Input 
                 id="registrationNumber" 
-                {...register('registrationNumber', { 
+                {...register('registrationNumber', {
                   required: "Registration number is required",
                   maxLength: { value: 10, message: "Registration number cannot exceed 10 characters" },
                   pattern: {
-                    value: /^[A-Za-z0-9-]+$/,
-                    message: "Registration number can only contain letters, numbers, and hyphens."
+                    value: VEHICLE_REGISTRATION_REGEX,
+                    message: "Please enter a valid vehicle registration number (e.g., TN01AB1234)"
+                  },
+                  onChange: (e) => {
+                    const rawValue = e.target.value as string;
+                    // Remove special characters except letters, numbers, and hyphens
+                    let cleanedValue = rawValue.replace(/[^A-Za-z0-9-]/g, '');
+                    // Always store and display the registration number in uppercase
+                    cleanedValue = cleanedValue.toUpperCase();
+                    if (rawValue !== cleanedValue) {
+                      setRegistrationNumberError("Special characters are not allowed. Only letters, numbers are permitted.");
+                    } else {
+                      setRegistrationNumberError(null);
+                    }
+                    // Update the form value and trigger validation
+                    setValue('registrationNumber', cleanedValue, { shouldValidate: true, shouldDirty: true });
                   }
                 })}
-                placeholder="e.g., KA-01-AB-1234"
+                placeholder="e.g., TN01AB1234"
                 maxLength={10}
                 disabled={isSubmitting || isEditMode}
-                className={isEditMode ? "bg-gray-100 cursor-not-allowed" : ""}
-                onChange={(e) => {
-                  const value = e.target.value;
-                  // Remove special characters except letters, numbers, and hyphens
-                  const cleanedValue = value.replace(/[^A-Za-z0-9-]/g, '');
-                  
-                  if (value !== cleanedValue) {
-                    setRegistrationNumberError("Special characters are not allowed. Only letters, numbers, and hyphens are permitted.");
-                  } else {
-                    setRegistrationNumberError(null);
-                  }
-                  
-                  // Update the form value
-                  setValue('registrationNumber', cleanedValue);
-                }}
+                className={`uppercase ${isEditMode ? "bg-gray-100 cursor-not-allowed" : ""}`}
               />
-              {(errors.registrationNumber || registrationNumberError) && 
-                <p className="text-red-500 text-sm">{errors.registrationNumber?.message || registrationNumberError}</p>
+              {(errors.registrationNumber || registrationNumberError || duplicateRegistrationError) &&
+                <p className="text-red-500 text-sm">{errors.registrationNumber?.message || registrationNumberError || duplicateRegistrationError}</p>
               }
+              {isCheckingRegistration && !errors.registrationNumber && (
+                <p className="text-gray-500 text-xs flex items-center gap-1">
+                  <Loader2 className="h-3 w-3 animate-spin" /> Checking registration number...
+                </p>
+              )}
               {isEditMode && (
                 <p className="text-gray-500 text-xs mt-1">
                   Registration number cannot be changed after vehicle creation
@@ -227,167 +298,161 @@ const AddVehicleDialog: React.FC<AddVehicleDialogProps> = ({ open, onClose, vehi
               )}
             </div>
 
-            <div className="grid grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <Label htmlFor="type">Vehicle Type<span className="text-red-500">*</span></Label>
-                <Select 
-                  value={watch('type')} 
-                  onValueChange={(value) => setValue('type', value as any)}
-                  disabled={isSubmitting}
-                >
-                  <SelectTrigger>
-                    <SelectValue placeholder="Select type" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="bus">Bus</SelectItem>
-                    <SelectItem value="car">Car</SelectItem>
-                    <SelectItem value="van">Van</SelectItem>
-                    <SelectItem value="truck">Truck</SelectItem>
-                    <SelectItem value="other">Other</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="status">Status<span className="text-red-500">*</span></Label>
-                <Select 
-                  value={watch('status')} 
-                  onValueChange={(value) => setValue('status', value as any)}
-                  disabled={isSubmitting}
-                >
-                  <SelectTrigger>
-                    <SelectValue placeholder="Select status" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="active">Active</SelectItem>
-                    <SelectItem value="maintenance">Maintenance</SelectItem>
-                    <SelectItem value="inactive">Inactive</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <Label htmlFor="make">Make<span className="text-red-500">*</span></Label>
-                <Input 
-                  id="make" 
-                  {...register('make', { 
-                    required: "Make is required",
-                    maxLength: { value: 10, message: "Make cannot exceed 10 characters" }
-                  })}
-                  placeholder="e.g., TATA"
-                  maxLength={10}
-                  disabled={isSubmitting}
-                />
-                {errors.make && 
-                  <p className="text-red-500 text-sm">{errors.make.message}</p>
-                }
-              </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="model">Model<span className="text-red-500">*</span></Label>
-                <Input 
-                  id="model" 
-                  {...register('model', { 
-                    required: "Model is required",
-                    maxLength: { value: 10, message: "Model cannot exceed 10 characters" }
-                  })}
-                  placeholder="e.g., Starbus"
-                  maxLength={10}
-                  disabled={isSubmitting}
-                />
-                {errors.model && 
-                  <p className="text-red-500 text-sm">{errors.model.message}</p>
-                }
-              </div>
+            <div className="space-y-2">
+              <Label htmlFor="internalVehicleName">Internal Vehicle Name<span className="text-red-500">*</span></Label>
+              <Input 
+                id="internalVehicleName" 
+                {...register('internalVehicleName', { 
+                  required: "Internal vehicle name is required",
+                  minLength: { value: 2, message: "Internal vehicle name must be at least 2 characters" },
+                  maxLength: { value: 100, message: "Internal vehicle name cannot exceed 100 characters" },
+                  pattern: {
+                    value: /^[A-Za-z0-9\s]+$/,
+                    message: "Internal vehicle name can only contain letters, numbers, and spaces"
+                  },
+                  validate: (value) => {
+                    if (!value || value.trim() === '') {
+                      return "Internal vehicle name is required";
+                    }
+                    return true;
+                  }
+                })}
+                placeholder="e.g., School Bus 1"
+                maxLength={100}
+                disabled={isSubmitting}
+              />
+              {errors.internalVehicleName && (
+                <p className="text-red-500 text-sm">{errors.internalVehicleName.message}</p>
+              )}
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="year">Year<span className="text-red-500">*</span></Label>
-              <Input 
-                id="year" 
-                type="number"
-                {...register('year', { 
-                  required: "Year is required",
-                  min: { value: 1980, message: "Year must be after 1980" },
-                  max: { value: new Date().getFullYear() + 1, message: `Year must be before ${new Date().getFullYear() + 1}` }
+              <Label htmlFor="typeId">Vehicle Type<span className="text-red-500">*</span></Label>
+              <Select 
+                value={watch('typeId') || ''} 
+                onValueChange={(value) => {
+                  setValue('typeId', value, { shouldValidate: true });
+                }}
+                disabled={isSubmitting || vehicleTypesLoading}
+              >
+                <SelectTrigger>
+                  <SelectValue placeholder={vehicleTypesLoading ? "Loading..." : "Please select the vehicle type"} />
+                </SelectTrigger>
+                <SelectContent>
+                  {vehicleTypesLoading ? (
+                    <SelectItem value="" disabled>Loading...</SelectItem>
+                  ) : (
+                    <>
+                      {/* Placeholder option shown initially when no type is selected */}
+                      <SelectItem value="" disabled>
+                        Please select the vehicle type
+                      </SelectItem>
+                      {[...vehicleTypes]
+                        .sort((a, b) => {
+                          const aIsOthers = a.name.toLowerCase() === 'others' || a.name.toLowerCase() === 'other';
+                          const bIsOthers = b.name.toLowerCase() === 'others' || b.name.toLowerCase() === 'other';
+                          if (aIsOthers && !bIsOthers) return 1; // a goes after b
+                          if (!aIsOthers && bIsOthers) return -1; // a goes before b
+                          return a.name.localeCompare(b.name);
+                        })
+                        .map((vehicleType) => (
+                          <SelectItem key={vehicleType.id} value={vehicleType.id}>
+                            {vehicleType.name}
+                          </SelectItem>
+                        ))}
+                    </>
+                  )}
+                </SelectContent>
+              </Select>
+              <input
+                type="hidden"
+                {...register('typeId', {
+                  required: "Vehicle type is required",
+                  validate: (value) => {
+                    if (!value) {
+                      return "Vehicle type is required";
+                    }
+                    return true;
+                  }
                 })}
-                placeholder="e.g., 2023"
-                disabled={isSubmitting}
               />
-              {errors.year && 
-                <p className="text-red-500 text-sm">{errors.year.message}</p>
-              }
+              {errors.typeId && (
+                <p className="text-red-500 text-sm">{errors.typeId.message}</p>
+              )}
             </div>
+            {/* Legacy input fields removed per new UX requirement */}
 
-            <div className="grid grid-cols-2 gap-4">
+            {/* Verified details shown as input boxes (disabled) from latest verification log */}
+            {vehicle?.verificationData && vehicle.verificationData.length > 0 && (() => {
+              const latest = getLatestVerificationLog(vehicle);
+              const getVal = (key: string) => findVerificationField(latest, key)?.value || '-';
+              const model = getVal('maker_model');
+              const makerDesc = getVal('maker_description');
+              return (
+                <div className="grid grid-cols-2 gap-4">
+                  <div className="space-y-2 col-span-2">
+                    <Label>First Owner Name</Label>
+                    <Input disabled value={getVal('owner_name')} />
+                  </div>
+                  <div className="space-y-2">
+                    <Label>Vehicle Category</Label>
+                    <Input disabled value={getVal('vehicle_category')} />
+                  </div>
+                  <div className="space-y-2">
+                    <Label>Vehicle Engine Number</Label>
+                    <Input disabled value={getVal('vehicle_engine_number')} />
+                  </div>
+                  <div className="space-y-2">
+                    <Label>Model</Label>
+                    <Input disabled value={`${model}${makerDesc && model !== '-' ? ` (${makerDesc})` : ''}`} />
+                  </div>
+                  <div className="space-y-2">
+                    <Label>Body Type</Label>
+                    <Input disabled value={getVal('body_type')} />
+                  </div>
+                  <div className="space-y-2">
+                    <Label>Year</Label>
+                    <Input disabled value={getVal('manufacturing_date')} />
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Status toggle — only meaningful once a vehicle exists; new vehicles
+                always start Active. */}
+            {isEditMode && (
               <div className="space-y-2">
-                <Label htmlFor="driver">Driver<span className="text-red-500">*</span></Label>
-                <Input 
-                  id="driver" 
-                  {...register('driver', { 
-                    required: "Driver name is required",
-                    maxLength: { value: 16, message: "Driver name cannot exceed 16 characters" }
-                  })}
-                  placeholder="e.g., John Doe"
-                  maxLength={16}
-                  disabled={isSubmitting}
-                />
-                {errors.driver && 
-                  <p className="text-red-500 text-sm">{errors.driver.message}</p>
-                }
+                <Label>Status</Label>
+                <div className="flex items-center gap-3">
+                  <StatusSwitch
+                    variant="status"
+                    checked={watch('status') !== 'maintenance'}
+                    onCheckedChange={(checked) => {
+                      setValue('status', checked ? 'active' : 'maintenance', { shouldDirty: true });
+                    }}
+                    disabled={isSubmitting}
+                    aria-label={watch('status') === 'maintenance' ? 'Set vehicle to Active' : 'Move vehicle to Maintenance'}
+                  />
+                  <p className={`text-sm font-medium ${watch('status') === 'maintenance' ? 'text-red-600' : 'text-green-600'}`}>
+                    {watch('status') === 'maintenance' ? 'Vehicle moved to Maintenance' : 'Vehicle is Active'}
+                  </p>
+                </div>
               </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="route">Route<span className="text-red-500">*</span></Label>
-                <Input 
-                  id="route" 
-                  {...register('route', { 
-                    required: "Route is required",
-                    maxLength: { value: 16, message: "Route cannot exceed 16 characters" }
-                  })}
-                  placeholder="e.g., Main Campus"
-                  maxLength={16}
-                  disabled={isSubmitting}
-                />
-                {errors.route && 
-                  <p className="text-red-500 text-sm">{errors.route.message}</p>
-                }
-              </div>
-            </div>
-
-            <div className="space-y-2">
-              <Label htmlFor="capacity">Capacity (optional)</Label>
-              <Input 
-                id="capacity" 
-                type="number"
-                {...register('capacity', { 
-                  min: { value: 1, message: "Capacity must be at least 1" },
-                  max: { value: 99, message: "Capacity cannot exceed 99" }
-                })}
-                placeholder="e.g., 45"
-                maxLength={2}
-                disabled={isSubmitting}
-              />
-              {errors.capacity && 
-                <p className="text-red-500 text-sm">{errors.capacity.message}</p>
-              }
-            </div>
+            )}
           </div>
 
-          <div className="flex justify-end gap-2">
+          <div className="flex justify-end gap-2 pt-2">
             <Button 
               type="button" 
               variant="outline" 
-              onClick={() => { reset(); onClose(); }}
+              onClick={() => { resetForm(); onClose(); }}
               disabled={isSubmitting}
             >
               Cancel
             </Button>
             <Button 
               type="submit"
-              disabled={isSubmitting}
+              disabled={isSubmitting || !isValid || !!duplicateRegistrationError || isCheckingRegistration}
             >
               {isSubmitting ? (isEditMode ? 'Updating...' : 'Adding...') : (isEditMode ? 'Update Vehicle' : 'Add Vehicle')}
               {isSubmitting && <Loader2 className="ml-2 h-4 w-4 animate-spin" />}

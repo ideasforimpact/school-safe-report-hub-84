@@ -11,21 +11,39 @@ import {
 } from '@/components/ui/dialog';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { AlertTriangle, Building, Banknote, CreditCard, Loader2, X, FileText, User, CheckCircle } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { useEmployeeVerification } from '@/contexts/employee-verification/EmployeeVerificationContext';
 import { useToast } from '@/hooks/use-toast';
-import { Textarea } from '@/components/ui/textarea';
+import { TextareaWithVoice } from '@/components/ui/textarea-with-voice';
 import { Label } from '@/components/ui/label';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/AuthContext';
 
+interface BankStatementData {
+  ifsc_details?: Record<string, unknown>;
+  account_number?: string;
+  account_holder_name?: string;
+  bank_name?: string;
+  centre?: string;
+  address?: string;
+  Center?: string;
+  Address?: string;
+  [key: string]: unknown;
+}
+
+interface BankStatementDetails {
+  success?: boolean;
+  status_code?: number;
+  message?: string;
+  data?: BankStatementData;
+}
+
 interface BankStatementDetailsDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  statementDetails: any;
+  statementDetails: BankStatementDetails;
   documentId?: string;
   onVerificationUpdate?: () => void;
   readOnly?: boolean;
@@ -79,7 +97,7 @@ const BankStatementDetailsDialog: React.FC<BankStatementDetailsDialogProps> = ({
   };
 
   // Helper function to format field values
-  const formatFieldValue = (value: any) => {
+  const formatFieldValue = (value: unknown) => {
     if (value === null || value === undefined) {
       return '—';
     }
@@ -142,7 +160,7 @@ const BankStatementDetailsDialog: React.FC<BankStatementDetailsDialogProps> = ({
       // Call the bank-statement edge function directly
       const { data, error } = await supabase.functions.invoke('bank-statement', {
         body: {
-          action: 'manualVerify',
+          action: 'approveAfterApi',
           documentId: documentId,
           verification_notes: 'Verified after Bank Statement API check',
           verified_by_employee_id: employeeData?.id || user?.id
@@ -241,11 +259,6 @@ const BankStatementDetailsDialog: React.FC<BankStatementDetailsDialogProps> = ({
         <DialogHeader>
           <DialogTitle className="flex items-center space-x-2">
             <span>Bank Statement Details</span>
-            {isSuccessful && (
-              <Badge className="bg-green-100 text-green-800 border-green-200">
-                Verified
-              </Badge>
-            )}
           </DialogTitle>
           <DialogDescription>
             Bank statement verification {isSuccessful ? 'completed successfully' : 'failed'}
@@ -392,7 +405,7 @@ const BankStatementDetailsDialog: React.FC<BankStatementDetailsDialogProps> = ({
               <Label htmlFor="rejectReason" className="text-sm font-medium">
                 Reason for reject <span className="text-red-500">*</span>
               </Label>
-              <Textarea
+              <TextareaWithVoice
                 id="rejectReason"
                 value={rejectReason}
                 onChange={(e) => setRejectReason(e.target.value)}

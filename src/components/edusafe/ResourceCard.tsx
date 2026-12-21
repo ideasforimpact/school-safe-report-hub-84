@@ -11,9 +11,9 @@ import { useAuth } from '@/contexts/auth/AuthContext';
 import { useEduSafe } from '@/contexts/edusafe/EduSafeContext';
 import { Link } from 'react-router-dom';
 import ResourcePreviewDialog from '@/components/edusafe/ResourcePreviewDialog';
-import { toast } from 'sonner';
 import { useEmployeeStore } from '@/store/EmployeeContext';
 import { isEmployeeSuperAdmin } from '@/store/employeeSelectors';
+import { formatDate } from '@/lib/Dateformat';
 
 interface ResourceCardProps {
   resource: EduSafeResource;
@@ -44,9 +44,9 @@ const ResourceCard: React.FC<ResourceCardProps> = ({ resource }) => {
   
   // Check if the user can edit/delete the resource
   // Global Resources cannot be edited/deleted by regular users (only by backoffice)
-  const canModify = (hasEduResourcesAdmin || 
+  const canModify = (hasEduResourcesAdmin ||
                    (resource.ownerType === 'school' && resource.uploaderId === user?.id)) &&
-                   resource.resourceType !== 'Global Resource';
+                   resource.ownerType !== 'saas';
   
   const handleDownload = async (e: React.MouseEvent) => {
     e.preventDefault();
@@ -57,23 +57,7 @@ const ResourceCard: React.FC<ResourceCardProps> = ({ resource }) => {
   const handleView = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    
-    // Handle YouTube resources
-    if (isYouTubeResource && resource.youtube_link) {
-      window.open(resource.youtube_link, '_blank', 'noopener,noreferrer');
-      return;
-    }
-    
-    // Check if we have a document URL
-    if (resource.document_url) {
-      // Open the document URL directly in a new tab
-      window.open(resource.document_url, '_blank', 'noopener,noreferrer');
-    } else if (resource.file?.base64) {
-      // Fallback to base64 if document_url is not available
-      window.open(resource.file.base64, '_blank', 'noopener,noreferrer');
-    } else {
-      toast.error('No file available to view');
-    }
+    setShowPreview(true);
   };
   
   const handleDelete = async (e: React.MouseEvent) => {
@@ -103,6 +87,22 @@ const ResourceCard: React.FC<ResourceCardProps> = ({ resource }) => {
       isYouTubeResource
     });
   }
+  const getEmployeeTypeDisplay = (type?: string) => {
+    if (!type) return 'Not Specified';
+
+    return type.charAt(0).toUpperCase()  + type.slice(1);;
+  };
+
+  // `resourceType` is set server-side per fetch path; fall back to `ownerType`
+  // (also server-set, but a simpler field) so the badge still shows correctly
+  // if `resourceType` ever comes back missing on a given account/response.
+  const ownerBadgeLabel = resource.resourceType
+    || (resource.ownerType === 'saas'
+      ? 'Global Resource'
+      : resource.ownerType === 'school'
+        ? 'Organisational Resource'
+        : undefined);
+
 
   return (
     <Card className="h-full flex flex-col hover:shadow-lg transition-all duration-200 relative group">
@@ -152,26 +152,28 @@ const ResourceCard: React.FC<ResourceCardProps> = ({ resource }) => {
         
         <div className="mt-4 text-left">
           <div className="text-xs text-gray-500 flex items-center space-x-2 mb-3">
-            <span>Type: {isYouTubeResource ? 'YouTube Video' : 'PDF'}</span>
-            <span>•</span>
-            <span>{isYouTubeResource ? 'Video' : 'Unknown size'}</span>
+            <span>Type: {isYouTubeResource ? 'YouTube Video' : (resource.document_url?.split('?')[0].split('.').pop()?.toUpperCase() || 'File')}</span>
+            
+            <span>{isYouTubeResource}</span>
           </div>
           
           <div className="flex flex-wrap gap-2">
             <Badge variant="outline" className="bg-blue-50 text-blue-700 text-xs">
-              {resource.category}
+              {getEmployeeTypeDisplay(resource.category)}
             </Badge>
             
-            <Badge 
-              variant="outline" 
-              className={
-                resource.resourceType === 'Global Resource' 
-                  ? "bg-purple-50 text-purple-700 text-xs" 
-                  : "bg-green-50 text-green-700 text-xs"
-              }
-            >
-              {resource.resourceType}
-            </Badge>
+            {ownerBadgeLabel && (
+              <Badge
+                variant="outline"
+                className={
+                  ownerBadgeLabel === 'Global Resource'
+                    ? "bg-purple-50 text-purple-700 text-xs"
+                    : "bg-green-50 text-green-700 text-xs"
+                }
+              >
+                {ownerBadgeLabel}
+              </Badge>
+            )}
           </div>
         </div>
       </CardContent>
@@ -179,8 +181,10 @@ const ResourceCard: React.FC<ResourceCardProps> = ({ resource }) => {
       <CardFooter className="p-4 pt-0 border-t bg-gray-50/50">
         <div className="w-full">
           <div className="text-xs text-gray-500 text-left mb-2">
-            By {resource.uploaderName} • {new Date(resource.uploadDate).toLocaleDateString()}
+            By {resource.uploaderName} •{" "}
+            {resource.uploadDate && formatDate(resource.uploadDate)}
           </div>
+
           
           <div className="flex justify-between items-center">
             <div className="flex space-x-1">

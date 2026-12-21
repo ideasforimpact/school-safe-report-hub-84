@@ -1,18 +1,16 @@
 
 import React from 'react';
-import { 
-  Dialog, 
-  DialogContent, 
-  DialogHeader, 
-  DialogTitle, 
-  DialogFooter,
-  DialogClose
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle
 } from '@/components/ui/dialog';
-import { Button } from '@/components/ui/button';
 import StudentForm from './StudentForm';
 import { useStudents } from '@/contexts/StudentContext';
 import { Student } from '@/types/student';
 import { toast } from 'sonner';
+import { useLang } from '@/hooks/useLang';
 
 interface EditStudentDialogProps {
   open: boolean;
@@ -23,17 +21,17 @@ interface EditStudentDialogProps {
 const EditStudentDialog = ({ open, onOpenChange, student }: EditStudentDialogProps) => {
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const { updateStudent } = useStudents();
+  const lang = useLang();
 
-  const handleSubmit = async (data: any) => {
+  const handleSubmit = async (data: Partial<Student>) => {
     if (!student) return;
     
     setIsSubmitting(true);
     try {
       await updateStudent(student.id, data);
-      toast.success('Student updated successfully');
+      toast.success(`${lang.people.member} updated successfully`);
       onOpenChange(false);
     } catch (error) {
-      toast.error('Failed to update student');
       console.error(error);
     } finally {
       setIsSubmitting(false);
@@ -46,10 +44,9 @@ const EditStudentDialog = ({ open, onOpenChange, student }: EditStudentDialogPro
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-[425px]">
         <DialogHeader>
-          <DialogTitle>Edit Student</DialogTitle>
+          <DialogTitle>{lang.actions.editMember}</DialogTitle>
         </DialogHeader>
-        
-        <StudentForm 
+        <StudentForm
           defaultValues={{
             studentId: student.studentId,
             name: student.name,
@@ -59,13 +56,8 @@ const EditStudentDialog = ({ open, onOpenChange, student }: EditStudentDialogPro
           }}
           onSubmit={handleSubmit}
           isSubmitting={isSubmitting}
+          onCancel={() => onOpenChange(false)}
         />
-        
-        <DialogFooter className="mt-4">
-          <DialogClose asChild>
-            <Button variant="outline">Cancel</Button>
-          </DialogClose>
-        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

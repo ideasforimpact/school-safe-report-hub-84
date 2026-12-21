@@ -18,9 +18,17 @@ export type SchoolFacility = string;
 
 export interface Person {
   name: string;
-  role: 'Student' | 'Staff' | 'Other';
+  role: 'Student' | 'Staff' | 'Other' | '';
   notes?: string;
   id?: string;
+  student_id?:string;
+  aadhar_verified_name?: string;
+  /**
+   * True when the student belongs to a connected (linked) school rather than this
+   * client. Persisted with the incident so the origin stays correct even if the
+   * client later unlinks - never re-derive it from the current link status.
+   */
+  is_external?: boolean;
 }
 
 export interface UserRef {
@@ -121,8 +129,11 @@ export interface Incident {
   reopen?: number; // Number of times incident has been reopened, default 0
   // New fields from database
   rootCauseAnalysis?: string; // Maps to root_cause_analysis column
+  learningPoints?: string; // Maps to learning_points column
   actionTaken?: string; // Maps to action_taken column
   contributingFactor?: ContributingFactor[]; // Maps to contributing_factor jsonb column
+  recommended_action?: string | Record<string, unknown>; // Maps to recommended_action column (snake_case for database compatibility)
+  recommendedAction?: string | Record<string, unknown>; // camelCase version for UI compatibility
 }
 
 // Create a user type for dropdown selection

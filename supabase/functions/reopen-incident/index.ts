@@ -1,10 +1,11 @@
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { corsHeaders } from '../_shared/cors.ts'
+import { getSupabaseUrl, getSupabaseServiceRoleKey } from '../_shared/env.ts'
 
 const supabase = createClient(
-  Deno.env.get('SUPABASE_URL') ?? '',
-  Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
+  getSupabaseUrl(),
+  getSupabaseServiceRoleKey()
 )
 
 interface ReopenIncidentRequest {
@@ -13,15 +14,25 @@ interface ReopenIncidentRequest {
   reopen_reason: string
 }
 
+interface ReopenableIncident {
+  id: string
+  created_by: string | null
+  assigned_to: string | null
+  client_id: string
+  ticket_id: string
+  status_id: string
+  reopen: number | null
+}
+
 // Helper function to check incident reopen permissions
 async function checkReopenPermissions(
   incidentId: string,
   userId: string
-): Promise<{ canReopen: boolean, incident: any, clientId: string }> {
+): Promise<{ canReopen: boolean, incident: ReopenableIncident | null, clientId: string }> {
   // Get the incident details with creator and assigned user
   const { data: incident, error: incidentError } = await supabase
     .from('incidents')
-    .select('id, created_by, assigned_to, client_id, ticket_id, status_id')
+    .select('id, created_by, assigned_to, client_id, ticket_id, status_id, reopen')
     .eq('id', incidentId)
     .single()
 
@@ -62,8 +73,8 @@ async function checkReopenPermissions(
     if (clientModulesError) {
       console.error('Error fetching client modules:', clientModulesError)
     } else {
-      hasIncidentAdmin = clientModules?.some((clientModule: any) => 
-        clientModule.module?.name?.toLowerCase() === 'incidents' && 
+      hasIncidentAdmin = clientModules?.some((clientModule: { module?: { name?: string }, access_level?: { isAdmin?: boolean } }) =>
+        clientModule.module?.name?.toLowerCase() === 'incidents' &&
         clientModule.access_level?.isAdmin === true
       ) || false
     }
@@ -81,8 +92,8 @@ async function checkReopenPermissions(
     if (employeeModulesError) {
       console.error('Error fetching employee modules:', employeeModulesError)
     } else {
-      hasIncidentAdmin = employeeModules?.some((empModule: any) => 
-        empModule.module?.name?.toLowerCase() === 'incidents' && 
+      hasIncidentAdmin = employeeModules?.some((empModule: { module?: { name?: string }, level?: { is_admin?: boolean } }) =>
+        empModule.module?.name?.toLowerCase() === 'incidents' &&
         empModule.level?.is_admin === true
       ) || false
     }
@@ -257,11 +268,30 @@ Deno.serve(async (req) => {
 
     console.log('Incident reopened successfully:', updatedIncident)
 
+    // Fetch the assigned employee's details here (server-side, same request)
+    // so the client doesn't need a separate `employees` lookup afterwards
+    // just to build the reopen notification.
+    let assignedEmployee = null
+    if (updatedIncident.assigned_to) {
+      const { data: assignedEmployeeData, error: assignedEmployeeError } = await supabase
+        .from('employees')
+        .select('id, first_name, last_name, email, status')
+        .eq('id', updatedIncident.assigned_to)
+        .single()
+
+      if (assignedEmployeeError) {
+        console.error('Error fetching assigned employee:', assignedEmployeeError)
+      } else {
+        assignedEmployee = assignedEmployeeData
+      }
+    }
+
     return new Response(
       JSON.stringify({
         success: true,
         message: `Incident ${incident.ticket_id} has been reopened successfully`,
-        incident: updatedIncident
+        incident: updatedIncident,
+        assignedEmployee
       }),
       { 
         headers: { 
