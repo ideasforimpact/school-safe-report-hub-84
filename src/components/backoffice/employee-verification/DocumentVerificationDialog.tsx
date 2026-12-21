@@ -2,7 +2,7 @@
 import React, { useState } from 'react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
-import { Textarea } from '@/components/ui/textarea';
+import { TextareaWithVoice } from '@/components/ui/textarea-with-voice';
 import { Label } from '@/components/ui/label';
 import { CheckCircle, XCircle, Upload, X, FileText, ThumbsUp, ThumbsDown, Plus } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
@@ -43,7 +43,7 @@ const DocumentVerificationDialog: React.FC<DocumentVerificationDialogProps> = ({
   const [errorMessage, setErrorMessage] = useState<string>('');
   const { toast } = useToast();
 
-  const clientId = employee.clientId || (employee as any).client_id;
+  const clientId = employee.clientId || (employee as Employee & { client_id?: string }).client_id;
 
   console.log(employee,"employeeId");
   
@@ -252,7 +252,7 @@ const DocumentVerificationDialog: React.FC<DocumentVerificationDialogProps> = ({
             <h4 className="font-medium mb-2">Document Information</h4>
             <div className="grid grid-cols-2 gap-4 text-sm">
               <div>
-                <span className="font-medium">Document ID:</span> {document.id.slice(0, 8)}...
+                <span className="font-medium">Document ID:</span> {document.id.slice(0, 8)}
               </div>
               <div>
                 <span className="font-medium">Status:</span> {document.verificationStatus}
@@ -273,7 +273,7 @@ const DocumentVerificationDialog: React.FC<DocumentVerificationDialogProps> = ({
             
             {/* Comment Textarea with Thumbs in Bottom Right */}
             <div className="relative w-full">
-            <Textarea
+            <TextareaWithVoice
                 placeholder="Enter your verification comment..."
                 value={currentComment.text}
                 onChange={(e) => setCurrentComment(prev => ({ ...prev, text: e.target.value }))}
@@ -371,7 +371,7 @@ const DocumentVerificationDialog: React.FC<DocumentVerificationDialogProps> = ({
               type="button"
               variant="outline"
               onClick={addComment}
-              disabled={!currentComment.text.trim() || !currentComment.sentiment}
+              disabled={!currentComment.text.trim()}
               className="w-full flex items-center justify-center gap-2"
             >
               <Plus className="h-4 w-4" />

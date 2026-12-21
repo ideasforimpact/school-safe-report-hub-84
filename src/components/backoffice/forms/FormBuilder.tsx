@@ -3,7 +3,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Textarea } from '@/components/ui/textarea';
+import { TextareaWithVoice } from '@/components/ui/textarea-with-voice';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Badge } from '@/components/ui/badge';
@@ -11,10 +11,16 @@ import { Trash2, Plus, Eye, Edit } from 'lucide-react';
 import { FormField, DEFAULT_GRIEVANCE_FIELDS } from '@/types/formTypes';
 import { toast } from 'sonner';
 
+interface FormBuilderFormData {
+  title: string;
+  description: string;
+  fields: FormField[];
+}
+
 interface FormBuilderProps {
-  onSave: (form: any) => void;
+  onSave: (form: FormBuilderFormData) => void;
   onCancel: () => void;
-  initialForm?: any;
+  initialForm?: Partial<FormBuilderFormData>;
 }
 
 export const FormBuilder: React.FC<FormBuilderProps> = ({ onSave, onCancel, initialForm }) => {
@@ -131,7 +137,7 @@ export const FormBuilder: React.FC<FormBuilderProps> = ({ onSave, onCancel, init
             <Label>Field Type</Label>
             <Select
               value={editingField?.type}
-              onValueChange={(value) => setEditingField({ ...editingField!, type: value as any })}
+              onValueChange={(value) => setEditingField({ ...editingField!, type: value as FormField['type'] })}
             >
               <SelectTrigger>
                 <SelectValue />
@@ -176,7 +182,7 @@ export const FormBuilder: React.FC<FormBuilderProps> = ({ onSave, onCancel, init
         {editingField?.type === 'select' && (
           <div>
             <Label>Options (one per line)</Label>
-            <Textarea
+            <TextareaWithVoice
               value={editingField?.options?.join('\n')}
               onChange={(e) => setEditingField({
                 ...editingField!,
@@ -257,7 +263,7 @@ export const FormBuilder: React.FC<FormBuilderProps> = ({ onSave, onCancel, init
           </div>
           <div>
             <Label>Description</Label>
-            <Textarea
+            <TextareaWithVoice
               value={formData.description}
               onChange={(e) => setFormData({ ...formData, description: e.target.value })}
               placeholder="Enter form description"

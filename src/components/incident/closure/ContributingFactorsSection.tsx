@@ -5,32 +5,45 @@ import ContributingFactorForm from './ContributingFactorForm';
 import ContributingFactorsList from './ContributingFactorsList';
 import { getWeightColor } from './closureUtils';
 
+interface ContributingFactorOption {
+  id: string;
+  name: string;
+  weight: string;
+}
+
 interface ContributingFactorsSectionProps {
   contributingFactors: ContributingFactor[];
   setContributingFactors: React.Dispatch<React.SetStateAction<ContributingFactor[]>>;
+  factorOptions?: ContributingFactorOption[];
 }
 
 const ContributingFactorsSection: React.FC<ContributingFactorsSectionProps> = ({
   contributingFactors,
-  setContributingFactors
+  setContributingFactors,
+  factorOptions = []
 }) => {
   const [currentFactor, setCurrentFactor] = useState({
     category: '',
+    categoryId: '',
     description: '',
     weight: 'Medium' as 'Low' | 'Medium' | 'High'
   });
 
   const addFactor = () => {
-    if (!currentFactor.category || !currentFactor.description) return;
+    if (!currentFactor.category || !currentFactor.description || !currentFactor.categoryId) return;
     
+    // Use the actual UUID from the contributing_factors table
     const newFactor: ContributingFactor = {
-      id: Date.now().toString(),
-      ...currentFactor
+      id: currentFactor.categoryId, // Use the UUID from the database
+      category: currentFactor.category,
+      description: currentFactor.description,
+      weight: currentFactor.weight
     };
     
     setContributingFactors([...contributingFactors, newFactor]);
     setCurrentFactor({
       category: '',
+      categoryId: '',
       description: '',
       weight: 'Medium'
     });
@@ -52,6 +65,7 @@ const ContributingFactorsSection: React.FC<ContributingFactorsSectionProps> = ({
         setCurrentFactor={setCurrentFactor}
         addFactor={addFactor}
         contributingFactors={contributingFactors}
+        factorOptions={factorOptions}
       />
 
       {/* Factors List */}

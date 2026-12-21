@@ -25,6 +25,11 @@ import { Plus, Pencil, Trash2, Loader2, Search, X } from 'lucide-react';
 import { CampusItem } from '@/contexts/types';
 import { EditDialog } from './EditDialog';
 import { toast } from 'sonner';
+import { incidentReferenceService, IncidentReferenceCheck } from '@/services/incident/incidentReferenceService';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
+import { useAuth } from '@/contexts/auth/useAuth';
+import { useLang } from '@/hooks/useLang';
+import Loader from '../common/Loader';
 
 interface CampusTabProps {
   campuses: CampusItem[];
@@ -33,6 +38,7 @@ interface CampusTabProps {
   deleteCampus: (id: string) => void;
   classes: Array<{ id: string, name: string, campusId: string }>;
   loading?: boolean;
+  canCreate?: boolean;
 }
 
 export const CampusTab = ({ 
@@ -41,8 +47,11 @@ export const CampusTab = ({
   updateCampus, 
   deleteCampus,
   classes,
-  loading = false
+  loading = false,
+  canCreate = true,
 }: CampusTabProps) => {
+  const { employeeData } = useAuth();
+  const { structure: s } = useLang();
   const [newCampus, setNewCampus] = useState('');
   const [editingCampus, setEditingCampus] = useState<CampusItem | null>(null);
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
@@ -52,6 +61,39 @@ export const CampusTab = ({
   const [campusError, setCampusError] = useState<string | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 10;
+  const [campusReferences, setCampusReferences] = useState<Record<string, IncidentReferenceCheck>>({});
+
+  // Pre-load reference info so we can disable delete button for linked campuses
+  useEffect(() => {
+    const clientId = employeeData?.clientId || employeeData?.client_id;
+    if (!clientId || campuses.length === 0) {
+      setCampusReferences({});
+      return;
+    }
+
+    let isCancelled = false;
+
+    const fetchReferences = async () => {
+      try {
+        const map = await incidentReferenceService.checkBatchReferences(
+          campuses.map((campus) => ({ type: 'location' as const, id: campus.id })),
+          clientId
+        );
+
+        if (isCancelled) return;
+
+        setCampusReferences(map);
+      } catch (error) {
+        console.error('Error preloading campus reference info:', error);
+      }
+    };
+
+    fetchReferences();
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [campuses, employeeData]);
 
   // Validation: allow any characters, max 50 length
   const isValidCampusName = (name: string) => {
@@ -73,17 +115,17 @@ export const CampusTab = ({
     const campusName = newCampus.trim();
     
     if (!campusName) {
-      toast.error("Campus name cannot be empty");
+      toast.error(`${s.campus} name cannot be empty`);
       return;
     }
     
     if (!isValidCampusName(campusName)) {
-      toast.error("Campus name can be up to 50 characters");
+      toast.error(`${s.campus} name can be up to 50 characters`);
       return;
     }
     
     if (isDuplicateCampusName(campusName)) {
-      toast.error("A campus with this name already exists");
+      toast.error(`A ${s.campus.toLowerCase()} with this name already exists`);
       return;
     }
     
@@ -93,6 +135,7 @@ export const CampusTab = ({
   };
 
   const handleDeleteClick = (campus: CampusItem) => {
+    if (!canCreate) return;
     setCampusToDelete({
       id: campus.id,
       name: campus.name
@@ -106,7 +149,7 @@ export const CampusTab = ({
         await deleteCampus(campusToDelete.id);
         setDeleteDialogOpen(false);
         setCampusToDelete(null);
-      } catch (error: any) {
+      } catch (error) {
         // Error handling is done in the hook, just close the dialog
         setDeleteDialogOpen(false);
         setCampusToDelete(null);
@@ -115,6 +158,7 @@ export const CampusTab = ({
   };
 
   const handleEditOpen = (campus: CampusItem) => {
+    if (!canCreate) return;
     console.log("Opening edit dialog for campus:", campus);
     setEditingCampus(campus);
     setIsEditDialogOpen(true);
@@ -124,17 +168,17 @@ export const CampusTab = ({
     const campusName = updatedName.trim();
     
     if (!campusName) {
-      toast.error("Campus name cannot be empty");
+      toast.error(`${s.campus} name cannot be empty`);
       return;
     }
     
     if (!isValidCampusName(campusName)) {
-      toast.error("Campus name can be up to 50 characters");
+      toast.error(`${s.campus} name can be up to 50 characters`);
       return;
     }
     
     if (isDuplicateCampusName(campusName, editingCampus?.id)) {
-      toast.error("A campus with this name already exists");
+      toast.error(`A ${s.campus.toLowerCase()} with this name already exists`);
       return;
     }
     
@@ -179,25 +223,26 @@ export const CampusTab = ({
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Campus Management</CardTitle>
-        <CardDescription>Add, edit, or remove campuses</CardDescription>
+        <CardTitle>{s.campus} Management</CardTitle>
+        <CardDescription>Add, edit, or remove {s.campusPlural.toLowerCase()}</CardDescription>
       </CardHeader>
       <CardContent>
+        {canCreate && (
         <form onSubmit={handleCampusAdd} className="mb-6">
           <div className="flex gap-4 flex-col sm:flex-row">
             <div className="flex-1">
               <Input
-                placeholder="New campus name (e.g., Main Campus)"
+                placeholder={`New ${s.campus.toLowerCase()} name`}
                 value={newCampus}
                 onChange={(e) => setNewCampus(e.target.value)}
                 maxLength={50}
                 className={newCampus && !isValidCampusName(newCampus) ? 'border-red-500' : ''}
               />
               {newCampus && !isValidCampusName(newCampus) && (
-                <p className="text-xs text-red-500 mt-1">Campus name can be up to 50 characters</p>
+                <p className="text-xs text-red-500 mt-1">{s.campus} name can be up to 50 characters</p>
               )}
               {newCampus && isDuplicateCampusName(newCampus) && (
-                <p className="text-xs text-red-500 mt-1">A campus with this name already exists</p>
+                <p className="text-xs text-red-500 mt-1">A {s.campus.toLowerCase()} with this name already exists</p>
               )}
             </div>
             <Button 
@@ -208,22 +253,23 @@ export const CampusTab = ({
               {loading ? (
                 <>
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Adding...
-                </>
+                </> 
               ) : (
                 <>
-                  <Plus className="mr-2 h-4 w-4" /> Add Campus
+                  <Plus className="mr-2 h-4 w-4" /> Add {s.campus}
                 </>
               )}
             </Button>
           </div>
         </form>
+        )}
 
         {/* Filter Section */}
         <div className="flex gap-4 mb-4">
           <div className="relative flex-1">
             <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground" />
             <Input
-              placeholder="Search campuses..."
+              placeholder={`Search ${s.campusPlural.toLowerCase()}...`}
               value={searchFilter}
               onChange={(e) => setSearchFilter(e.target.value)}
               className="pl-10 pr-10"
@@ -243,33 +289,30 @@ export const CampusTab = ({
         {/* Results Info */}
         {searchFilter && (
           <div className="mb-4 text-sm text-muted-foreground">
-            Showing {filteredCampuses.length} of {campuses.length} campuses
+            Showing {filteredCampuses.length} of {campuses.length} {s.campusPlural.toLowerCase()}
           </div>
         )}
         
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead>Campus Name</TableHead>
-              <TableHead className="w-[100px]">Actions</TableHead>
+              <TableHead>{s.campus} Name</TableHead>
+              {canCreate && <TableHead className="w-[100px]">Actions</TableHead>}
             </TableRow>
           </TableHeader>
           <TableBody>
             {loading ? (
               <TableRow>
-                <TableCell colSpan={2} className="text-center py-4">
-                  <div className="flex items-center justify-center">
-                    <Loader2 className="h-6 w-6 animate-spin mr-2" />
-                    <span>Loading campuses...</span>
-                  </div>
+                <TableCell colSpan={canCreate ? 2 : 1} className="text-center py-4">
+                  <Loader text={`Loading ${s.campusPlural.toLowerCase()}...`} />
                 </TableCell>
               </TableRow>
             ) : filteredCampuses.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={2} className="text-center py-4 text-muted-foreground">
+                <TableCell colSpan={canCreate ? 2 : 1} className="text-center py-4 text-muted-foreground">
                   {campuses.length === 0 
-                    ? "No campuses available. Add your first campus above."
-                    : "No campuses match your search criteria."
+                    ? `No ${s.campusPlural.toLowerCase()} available. Add your first ${s.campus.toLowerCase()} above.`
+                    : `No ${s.campusPlural.toLowerCase()} match your search criteria.`
                   }
                 </TableCell>
               </TableRow>
@@ -277,6 +320,7 @@ export const CampusTab = ({
               paginatedCampuses.map((campus) => (
                 <TableRow key={campus.id}>
                   <TableCell>{campus.name}</TableCell>
+                  {canCreate && (
                   <TableCell>
                     <div className="flex gap-2">
                       <Button 
@@ -288,16 +332,62 @@ export const CampusTab = ({
                         <Pencil className="h-4 w-4" />
                       </Button>
                       
+                      {(() => {
+                        const refInfo = campusReferences[campus.id];
+                        const isLinked = refInfo?.hasReferences || false;
+                        const message = refInfo?.message || '';
+
+                        if (isLinked) {
+                          return (
+                            <TooltipProvider>
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <span className="inline-flex">
+                                    <Button 
+                                      variant="ghost" 
+                                      size="icon"
+                                      disabled={true}
+                                      aria-disabled="true"
+                                      onClick={(e) => {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                      }}
+                                      className="text-red-400 hover:text-red-400 hover:bg-transparent cursor-not-allowed opacity-60"
+                                    >
+                                      <Trash2 className="h-4 w-4" />
+                                    </Button>
+                                  </span>
+                                </TooltipTrigger>
+                                <TooltipContent 
+                                  side="left" 
+                                  align="center" 
+                                  sideOffset={8} 
+                                  className="max-w-xs whitespace-normal text-left"
+                                >
+                                  <p className="text-xs leading-snug text-left">
+                                    {message}
+                                  </p>
+                                </TooltipContent>
+                              </Tooltip>
+                            </TooltipProvider>
+                          );
+                        }
+
+                        return (
                       <Button 
                         variant="ghost" 
                         size="icon" 
                         onClick={() => handleDeleteClick(campus)}
                         disabled={loading}
+                            className="text-red-600 hover:text-red-700 hover:bg-red-50"
                       >
                         <Trash2 className="h-4 w-4" />
                       </Button>
+                        );
+                      })()}
                     </div>
                   </TableCell>
+                  )}
                 </TableRow>
               ))
             )}
@@ -358,12 +448,12 @@ export const CampusTab = ({
         )}
 
         {/* Delete Confirmation Dialog */}
-        <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
+        <AlertDialog open={deleteDialogOpen && canCreate} onOpenChange={setDeleteDialogOpen}>
           <AlertDialogContent>
             <AlertDialogHeader>
-              <AlertDialogTitle>Delete Campus</AlertDialogTitle>
+              <AlertDialogTitle>Delete {s.campus}</AlertDialogTitle>
               <AlertDialogDescription>
-                Are you sure you want to delete the campus "{campusToDelete?.name}"? 
+                Are you sure you want to delete the {s.campus.toLowerCase()} &ldquo;{campusToDelete?.name}&rdquo;? 
                 This action cannot be undone. If this campus is linked to any incidents, 
                 classes, or facilities, deletion will be prevented.
               </AlertDialogDescription>
@@ -386,20 +476,20 @@ export const CampusTab = ({
         </AlertDialog>
 
         {/* Edit Dialog */}
-        {editingCampus && (
+        {editingCampus && canCreate && (
           <EditDialog
-            title="Edit Campus"
-            description="Update the campus name below"
-            fieldLabel="Campus name"
+            title={`Edit ${s.campus}`}
+            description={`Update the ${s.campus.toLowerCase()} name below`}
+            fieldLabel={`${s.campus} name`}
             value={editingCampus.name}
-            open={isEditDialogOpen}
+            open={isEditDialogOpen && canCreate}
             onOpenChange={setIsEditDialogOpen}
             onChange={() => {}} // Not needed for this pattern
             onSave={handleEditSave}
             onClose={handleEditClose}
             maxLength={20}
             validationFunction={isValidCampusName}
-            validationMessage="Campus name can only contain letters, numbers, and spaces (max 20 characters)"
+            validationMessage={`${s.campus} name can only contain letters, numbers, and spaces (max 20 characters)`}
             isRequired={true}
           />
         )}

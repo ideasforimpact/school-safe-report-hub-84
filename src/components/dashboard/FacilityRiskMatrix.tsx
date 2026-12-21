@@ -3,6 +3,10 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { supabase } from '@/integrations/supabase/client';
 import { useQuery } from '@tanstack/react-query';
 import { useAuth } from '@/contexts/AuthContext';
+import { useModuleEnabled, useHasAnyDashboardModule } from '@/hooks/useModuleAccess';
+import { useEmployeeStore } from '@/store/EmployeeContext';
+import { isEmployeeSuperAdmin, isModuleAdmin } from '@/store/employeeSelectors';
+
 
 interface FacilityRiskMatrixProps {
   loading?: boolean;
@@ -10,58 +14,43 @@ interface FacilityRiskMatrixProps {
 
 const FacilityRiskMatrix = ({ loading = false }: FacilityRiskMatrixProps) => {
   const { employeeData } = useAuth();
+  const { state } = useEmployeeStore();
+  const isModuleEnabled = useModuleEnabled();
+  const hasAnyDashboardModule = useHasAnyDashboardModule();
+  const hasIncidents = isModuleEnabled('incidents');
+  const isSuperAdmin = isEmployeeSuperAdmin(state);
+  const hasIncidentAdmin = isModuleAdmin(state, 'incidents');
+  const currentEmployeeId = state.employeeData?.id;
 
-  const { data: facilityRiskData = [], isLoading } = useQuery({
-    queryKey: ['facility-risk-matrix', employeeData?.clientId],
+  const { data: fetchedFacilityRiskData = [], isLoading } = useQuery({
+    queryKey: ['facility-risk-matrix', employeeData?.clientId, currentEmployeeId, isSuperAdmin, hasIncidentAdmin],
     queryFn: async () => {
       if (!employeeData?.clientId) return [];
 
-      // Get facilities with incident counts by priority
-      const { data: incidents } = await supabase
-        .from('incidents')
-        .select(`
-          id,
-          facility_id,
-          priority_id,
-          facilities!inner(id, name),
-          incident_priorities!inner(id, name, weight)
-        `)
-        .eq('client_id', employeeData.clientId);
-
-      if (!incidents) return [];
-
-      // Group by facility and priority
-      const facilityMap = new Map();
-      
-      incidents.forEach(incident => {
-        if (!incident.facilities || !incident.incident_priorities) return;
-        
-        const facilityName = incident.facilities.name;
-        const priorityName = incident.incident_priorities.name;
-        const priorityWeight = incident.incident_priorities.weight || 1;
-        
-        if (!facilityMap.has(facilityName)) {
-          facilityMap.set(facilityName, { Critical: 0, High: 0, Medium: 0, Low: 0, total: 0 });
-        }
-        
-        const facility = facilityMap.get(facilityName);
-        facility[priorityName] = (facility[priorityName] || 0) + 1;
-        facility.total += 1;
-        facility.riskScore = (facility.riskScore || 0) + priorityWeight;
+      const { data, error } = await supabase.functions.invoke('dashboard-stats', {
+        body: {
+          action: 'facility_risk_matrix',
+          client_id: employeeData.clientId,
+          employee_id: currentEmployeeId,
+          is_super_admin: isSuperAdmin,
+          has_incident_admin: hasIncidentAdmin,
+        },
       });
-
-      return Array.from(facilityMap.entries()).map(([name, data]) => ({
-        name,
-        ...data
-      })).sort((a, b) => (b.riskScore || 0) - (a.riskScore || 0));
+      if (error) throw error;
+      return data?.data ?? [];
     },
-    enabled: !!employeeData?.clientId,
+    enabled: !!employeeData?.clientId && hasIncidents,
   });
+
+  // enabled:false only stops future fetches — it doesn't clear a previously
+  // cached result for this queryKey, so gate the rendered data on hasIncidents
+  // directly rather than trusting the query's returned data.
+  const facilityRiskData = hasIncidents ? fetchedFacilityRiskData : [];
 
   const maxRiskScore = Math.max(...facilityRiskData.map(f => f.riskScore || 0), 1);
 
   const getRiskColor = (count: number, priority: string) => {
-    if (count === 0) return 'bg-muted/20';
+    if (count === 0) return '';
     const intensity = Math.min(count / 5, 1);
     
     switch (priority) {
@@ -74,9 +63,15 @@ const FacilityRiskMatrix = ({ loading = false }: FacilityRiskMatrixProps) => {
       case 'Low':
         return `bg-green-500/${Math.round(intensity * 100) || 20}`;
       default:
-        return 'bg-muted/20';
+        return '';
     }
   };
+
+  // No Incidents access — hide the card entirely, unless the employee has no real
+  // module at all (only Dashboard, or nothing), where it shows its empty state instead.
+  if (!hasIncidents && hasAnyDashboardModule) {
+    return null;
+  }
 
   if (loading || isLoading) {
     return (
@@ -102,21 +97,23 @@ const FacilityRiskMatrix = ({ loading = false }: FacilityRiskMatrixProps) => {
         <p className="text-sm text-muted-foreground">Incident distribution by facility and priority</p>
       </CardHeader>
       <CardContent>
-        <div className="space-y-4">
-          {/* Header */}
-          <div className="grid grid-cols-6 gap-2 text-xs font-medium text-muted-foreground">
-            <div className="col-span-2">Facility</div>
-            <div className="text-center">Critical</div>
-            <div className="text-center">High</div>
-            <div className="text-center">Medium</div>
-            <div className="text-center">Low</div>
-          </div>
+        {facilityRiskData.length > 0 ? (
+          <div className="space-y-4">
+            <div className="h-96 overflow-auto no-scrollbar">
+              {/* Header */}
+              <div className="grid grid-cols-6 gap-2 text-xs font-medium text-muted-foreground mb-2">
+                <div className="col-span-2">Facility</div>
+                <div className="text-center">Critical</div>
+                <div className="text-center">High</div>
+                <div className="text-center">Medium</div>
+                <div className="text-center">Low</div>
+              </div>
 
-          {/* Facility rows */}
+              {/* Rows */}
           <div className="space-y-2">
-            {facilityRiskData.slice(0, 8).map((facility) => (
+            {facilityRiskData.map((facility) => (
               <div key={facility.name} className="grid grid-cols-6 gap-2 items-center">
-                <div className="col-span-2 text-sm font-medium truncate" title={facility.name}>
+                <div className="col-span-2 text-sm font-medium truncate">
                   {facility.name}
                 </div>
                 {['Critical', 'High', 'Medium', 'Low'].map((priority) => (
@@ -125,49 +122,45 @@ const FacilityRiskMatrix = ({ loading = false }: FacilityRiskMatrixProps) => {
                     className={`h-8 rounded flex items-center justify-center text-xs font-bold transition-all duration-200 hover:scale-110 cursor-pointer ${getRiskColor(facility[priority], priority)}`}
                     title={`${facility.name} - ${priority}: ${facility[priority]} incidents`}
                   >
-                    {facility[priority] > 0 ? facility[priority] : ''}
+                    {facility[priority] > 0 ? facility[priority] : '0'}
+                  </div>
+                ))}
                   </div>
                 ))}
               </div>
-            ))}
-          </div>
-
-          {facilityRiskData.length === 0 && (
-            <div className="text-center py-8 text-muted-foreground">
-              No facility data available
             </div>
-          )}
-
-          {/* Legend and summary */}
-          {facilityRiskData.length > 0 && (
-            <div className="pt-4 border-t border-border space-y-3">
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                <div className="text-center">
-                  <div className="text-lg font-bold">{facilityRiskData.length}</div>
-                  <div className="text-xs text-muted-foreground">Facilities</div>
+             {/* SUMMARY SECTION */}
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 pt-4 border-t border-border">
+              <div className="text-center">
+                <div className="text-lg font-bold">{facilityRiskData.length}</div>
+                <div className="text-xs text-muted-foreground">Facilities</div>
+              </div>
+              <div className="text-center">
+                <div className="text-lg font-bold">
+                  {facilityRiskData.reduce((sum, f) => sum + (f.Critical || 0),0)}
                 </div>
-                <div className="text-center">
-                  <div className="text-lg font-bold">
-                    {facilityRiskData.reduce((sum, f) => sum + (f.Critical || 0), 0)}
-                  </div>
-                  <div className="text-xs text-muted-foreground">Critical</div>
+                <div className="text-xs text-muted-foreground">Critical</div>
+              </div>
+              <div className="text-center">
+                <div className="text-lg font-bold">
+                  {facilityRiskData[0]?.name || "N/A"}
                 </div>
-                <div className="text-center">
-                  <div className="text-lg font-bold">
-                    {facilityRiskData[0]?.name || 'N/A'}
-                  </div>
-                  <div className="text-xs text-muted-foreground">Highest Risk</div>
+                <div className="text-xs text-muted-foreground">Highest Risk</div>
+              </div>
+              <div className="text-center">
+                <div className="text-lg font-bold">
+                  {facilityRiskData.reduce((sum, f) => sum + (f.total || 0), 0)}
                 </div>
-                <div className="text-center">
-                  <div className="text-lg font-bold">
-                    {facilityRiskData.reduce((sum, f) => sum + (f.total || 0), 0)}
-                  </div>
-                  <div className="text-xs text-muted-foreground">Total Incidents</div>
+                <div className="text-xs text-muted-foreground">Total Incidents
                 </div>
               </div>
             </div>
-          )}
-        </div>
+          </div>
+        ) : (
+          <div className="text-center py-8 text-muted-foreground">
+            No facility data available
+          </div>
+        )}
       </CardContent>
     </Card>
   );

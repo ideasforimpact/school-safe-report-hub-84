@@ -1,21 +1,26 @@
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Plus } from 'lucide-react';
 import CreateTemplateForm from '@/components/assessments/templates/CreateTemplateForm';
 import TemplatesList from '@/components/assessments/templates/TemplatesList';
 import TemplateDetailView from '@/components/assessments/templates/TemplateDetailView';
 import { useAssessment } from '@/contexts/assessment/AssessmentContext';
+import Loader from '../common/Loader';
+import { useIsReadOnlySwitchedContext } from '@/hooks/useIsReadOnlySwitchedContext';
 
 interface AssessmentConfigurationContentProps {
   embedded?: boolean;
 }
 
 const AssessmentConfigurationContent = ({ embedded = false }: AssessmentConfigurationContentProps) => {
-  const { getTemplateById } = useAssessment();
+  const { getTemplateById, loading, refreshTemplates } = useAssessment();
+  const isReadOnlySwitchedContext = useIsReadOnlySwitchedContext();
   const [showCreateTemplate, setShowCreateTemplate] = useState(false);
   const [editingTemplateId, setEditingTemplateId] = useState<string | null>(null);
   const [viewingTemplateId, setViewingTemplateId] = useState<string | null>(null);
+  
+  // Templates are loaded by AssessmentContext via useTemplateManagement — no extra fetch needed here
 
   const handleCreateTemplate = () => {
     setEditingTemplateId(null);
@@ -52,6 +57,14 @@ const AssessmentConfigurationContent = ({ embedded = false }: AssessmentConfigur
     }
   };
 
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center min-h-[400px]">
+        <Loader text="Loading assessment templates..." />
+      </div>
+    );
+  }
+
   // Show template detail view
   if (viewingTemplateId) {
     const template = getTemplateById(viewingTemplateId);
@@ -61,6 +74,7 @@ const AssessmentConfigurationContent = ({ embedded = false }: AssessmentConfigur
           template={template}
           onBack={handleBackToList}
           onEdit={handleEditFromDetail}
+          canEdit={!isReadOnlySwitchedContext}
         />
       );
     }
@@ -75,7 +89,7 @@ const AssessmentConfigurationContent = ({ embedded = false }: AssessmentConfigur
         onCancel={handleCancelCreate} 
       />
     );
-  }
+  }  
 
   return (
     <div className="space-y-6">
@@ -89,9 +103,10 @@ const AssessmentConfigurationContent = ({ embedded = false }: AssessmentConfigur
       )}
       
       <TemplatesList 
-        onCreateTemplate={handleCreateTemplate}
-        onEditTemplate={handleEditTemplate}
+        onCreateTemplate={isReadOnlySwitchedContext ? undefined : handleCreateTemplate}
+        onEditTemplate={isReadOnlySwitchedContext ? undefined : handleEditTemplate}
         onViewTemplate={handleViewTemplate}
+        canEditTemplate={!isReadOnlySwitchedContext}
       />
     </div>
   );

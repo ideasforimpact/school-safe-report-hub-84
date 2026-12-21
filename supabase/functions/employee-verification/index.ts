@@ -1,6 +1,9 @@
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.43.1";
+import { logVerificationError, logVerificationSuccess } from "../_shared/verificationAuditlog.ts";
+import { recordAadhaarApiCallEvent } from "../_shared/aadhaarApiCallEvents.ts";
+import { decryptDocNumber, maskDocNumber, maskIdFieldsDeep } from "../_shared/docNumberCrypto.ts";
 
 // CORS headers setup
 const corsHeaders = {
@@ -12,6 +15,364 @@ const corsHeaders = {
 // Integration selector
 const integrationName = (Deno.env.get('ENABLE_API_INTEGRATION_NAME') || '').toLowerCase();
 const isQuickEKYC = integrationName === 'quickekyc';
+
+// OTP validity period: Read from environment variable (in minutes), default to 10 minutes
+const getOtpValidityMinutes = (): number => {
+  const validity = Deno.env.get('AADHAR_OTP_VALIDITY');
+  return validity ? parseInt(validity, 10) : 10;
+};
+
+// ============================================================================
+// QuickEKYC Functions
+// ============================================================================
+
+/**
+ * Get QuickEKYC configuration
+ */
+function getQuickEKYCConfig() {
+  return {
+    apiKey: Deno.env.get("QUICKEKYC_API_KEY_PROD") || '',
+    baseUrl: Deno.env.get("QUICKEKYC_BASE_ENDPOINT") || '',
+    generateOtpEndpoint: "/api/v1/aadhaar-v2/generate-otp",
+    submitOtpEndpoint: "/api/v1/aadhaar-v2/submit-otp"
+  };
+}
+
+/**
+ * Prepare QuickEKYC Request OTP payload
+ */
+function prepareQuickEKYCRequestOtpPayload(documentNumber: string, apiKey: string) {
+  return {
+    id_number: documentNumber,
+    key: apiKey
+  };
+}
+
+
+/**
+ * Prepare QuickEKYC Request OTP headers
+ */
+function prepareQuickEKYCRequestOtpHeaders() {
+  return {
+    'Content-Type': 'application/json'
+  };
+}
+
+/**
+ * Call QuickEKYC Request OTP API
+ */
+async function callQuickEKYCRequestOtpAPI(documentNumber: string) {
+  const config = getQuickEKYCConfig();
+  const url = `${config.baseUrl}${config.generateOtpEndpoint}`;
+  const headers = prepareQuickEKYCRequestOtpHeaders();
+  const body = prepareQuickEKYCRequestOtpPayload(documentNumber, config.apiKey);
+  
+  console.log(`[QuickEKYC] Making Request OTP API call to: ${url}`);
+  
+  const response = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body)
+  });
+  
+  return response;
+}
+
+/**
+ * Prepare QuickEKYC Verify OTP payload
+ */
+function prepareQuickEKYCVerifyOtpPayload(otp: string, apiKey: string, client_id?: string) {
+  const payload: any = {
+    otp,
+    key: apiKey
+  };
+  
+  if (client_id) {
+    payload.request_id = client_id;
+  }
+  
+  return payload;
+}
+
+/**
+ * Prepare QuickEKYC Verify OTP headers
+ */
+function prepareQuickEKYCVerifyOtpHeaders() {
+  return {
+    'Content-Type': 'application/json'
+  };
+}
+
+/**
+ * Call QuickEKYC Verify OTP API
+ */
+async function callQuickEKYCVerifyOtpAPI(otp: string, client_id?: string) {
+  const config = getQuickEKYCConfig();
+  const url = `${config.baseUrl}${config.submitOtpEndpoint}`;
+  const headers = prepareQuickEKYCVerifyOtpHeaders();
+  const body = prepareQuickEKYCVerifyOtpPayload(otp, config.apiKey, client_id);
+  
+  console.log(`[QuickEKYC] Making Verify OTP API call to: ${url}`);
+  
+  const response = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body)
+  });
+  
+  return response;
+}
+
+// ============================================================================
+// SurePare Functions
+// ============================================================================
+
+/**
+ * Get SurePare configuration
+ */
+function getSurePareConfig() {
+  return {
+    apiKey: Deno.env.get("SUREPASS_PRODUCTION_API_KEY") || '',
+    baseUrl: Deno.env.get("SUREPASS_PRODUCTION_BASE_URL") || '',
+    generateOtpEndpoint: "/api/v1/aadhaar-v2/generate-otp",
+    submitOtpEndpoint: "/api/v1/aadhaar-v2/submit-otp"
+  };
+}
+
+/**
+ * Prepare SurePare Request OTP payload
+ */
+function prepareSurePareRequestOtpPayload(documentNumber: string) {
+  return {
+    id_number: documentNumber
+  };
+}
+
+/**
+ * Prepare SurePare Request OTP headers
+ */
+function prepareSurePareRequestOtpHeaders(apiKey: string) {
+  return {
+    'Content-Type': 'application/json',
+    'Authorization': `Bearer ${apiKey}`
+  };
+}
+
+/**
+ * Call SurePare Request OTP API
+ */
+async function callSurePareRequestOtpAPI(documentNumber: string) {
+  const config = getSurePareConfig();
+  const url = `${config.baseUrl}${config.generateOtpEndpoint}`;
+  const headers = prepareSurePareRequestOtpHeaders(config.apiKey);
+  const body = prepareSurePareRequestOtpPayload(documentNumber);
+  
+  console.log(`[SurePare] Making Request OTP API call to: ${url}`);
+  
+  const response = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body)
+  });
+  
+  return response;
+}
+
+/**
+ * Prepare SurePare Verify OTP payload
+ */
+function prepareSurePareVerifyOtpPayload(otp: string, txnId?: string, client_id?: string) {
+  const payload: any = {
+    otp
+  };
+  
+  if (txnId) {
+    payload.txn_id = txnId;
+  }
+  
+  if (client_id) {
+    payload.client_id = client_id;
+  }
+  
+  return payload;
+}
+
+/**
+ * Prepare SurePare Verify OTP headers
+ */
+function prepareSurePareVerifyOtpHeaders(apiKey: string) {
+  return {
+    'Content-Type': 'application/json',
+    'Authorization': `Bearer ${apiKey}`
+  };
+}
+
+/**
+ * Call SurePare Verify OTP API
+ */
+async function callSurePareVerifyOtpAPI(otp: string, txnId?: string, client_id?: string) {
+  const config = getSurePareConfig();
+  const url = `${config.baseUrl}${config.submitOtpEndpoint}`;
+  const headers = prepareSurePareVerifyOtpHeaders(config.apiKey);
+  const body = prepareSurePareVerifyOtpPayload(otp, txnId, client_id);
+  
+  console.log(`[SurePare] Making Verify OTP API call to: ${url}`);
+  
+  const response = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body)
+  });
+  
+  return response;
+}
+
+// ============================================================================
+// Main Handler Functions with Fallback Logic
+// ============================================================================
+
+/**
+ * Request Aadhar OTP with fallback: Try QuickEKYC first, fallback to SurePare if status_code = 500
+ * Returns response with 'api' key indicating which integration was used
+ */
+async function requestAadharOtpWithFallback(
+  supabase: any,
+  documentNumber: string,
+  employeeId: string,
+  documentId: string,
+  documentTypeId?: string | null,
+  requestGroupId?: string
+): Promise<{ response: Response; data: any; api: string }> {
+  // Primary: Always try QuickEKYC first
+  console.log('[Request OTP] Attempting primary: QuickEKYC');
+  const quickEKYResponse = await callQuickEKYCRequestOtpAPI(documentNumber);
+  
+  // Clone the response to read JSON without consuming the original
+  const quickEKYResponseClone = quickEKYResponse.clone();
+  const quickEKYData = await quickEKYResponseClone.json();
+  const normalizedQuickEKYC = normalizeQuickEKYCResponse(quickEKYData, true);
+  const quickEkcySuccess = !!normalizedQuickEKYC?.success;
+
+  await recordAadhaarApiCallEvent({
+    supabase,
+    employeeId,
+    documentId,
+    documentTypeId: documentTypeId ?? null,
+    provider: "quickekyc",
+    primaryProvider: "quickekyc",
+    operation: "generate_otp",
+    isSuccess: quickEkcySuccess,
+    requestGroupId,
+    apiResponse: quickEKYData,
+  });
+  
+  // Check if QuickEKYC returned status_code 500
+  if (quickEKYData?.status_code === 500) {
+    await logVerificationError(supabase, {
+      employeeId,
+      documentId,
+      provider: 'quickekyc',
+      statusCode: 500,
+      message: quickEKYData.message,
+      response: quickEKYData,
+      documentTypeId: documentTypeId ?? undefined,
+      documentTypeName: 'AADHAAR',
+      documentNumber: documentNumber
+    });
+
+    // Invalid Aadhaar Number is a validation error: return immediately, do not fallback
+    const message = (quickEKYData?.message ?? '').toString().toLowerCase();
+    const isInvalidAadhaar =
+      message.includes('invalid aadhaar') ||
+      message.includes('invalid aadhar') ||
+      (message.includes('aadhaar number') && message.includes('invalid'));
+    if (isInvalidAadhaar) {
+      console.log('[Request OTP] Primary returned Invalid Aadhaar Number, returning without fallback');
+      return { response: quickEKYResponse, data: quickEKYData, api: 'quickekyc' };
+    }
+
+    console.log('[Request OTP] QuickEKYC returned status_code 500, falling back to SurePare');
+    // Secondary: Fallback to SurePare
+    const surePareResponse = await callSurePareRequestOtpAPI(documentNumber);
+    const surePareData = await surePareResponse.json();
+    console.log('data for the surepare', maskIdFieldsDeep(surePareData));
+    const surepareSuccess = !!(
+      surePareData?.status_code === 200 &&
+      surePareData?.success !== false
+    );
+    await recordAadhaarApiCallEvent({
+      supabase,
+      employeeId,
+      documentId,
+      documentTypeId: documentTypeId ?? null,
+      provider: "surepass",
+      primaryProvider: "quickekyc",
+      operation: "generate_otp",
+      isSuccess: surepareSuccess,
+      requestGroupId,
+      apiResponse: surePareData,
+    });
+
+    if (surePareData?.status_code === 200) {
+      await logVerificationSuccess(supabase, {
+        employeeId,
+        documentId,
+        provider: 'surepass',
+        statusCode: 200,
+        response: surePareData,
+        documentTypeId: documentTypeId ?? undefined,
+        documentTypeName: 'AADHAAR',
+        documentNumber: documentNumber
+      });
+    }
+    if (surePareData?.status_code === 500 || surePareData?.success === false) {
+      await logVerificationError(supabase, {
+        employeeId,
+        documentId,
+        provider: 'surepass',
+        statusCode: surePareData?.status_code,
+        message: surePareData.message,
+        response: surePareData,
+        bothFallback: surePareData?.success === false,
+        documentTypeId: documentTypeId ?? undefined,
+        documentTypeName: 'AADHAAR',
+        documentNumber: documentNumber
+      });
+    }
+    return { response: surePareResponse, data: surePareData, api: 'surepare' };
+  }
+   await logVerificationSuccess(supabase, {
+     employeeId,
+     documentId,
+     provider: 'quickekyc',
+     statusCode: 200,
+     response: quickEKYData,
+     documentTypeId: documentTypeId ?? undefined,
+     documentTypeName: 'AADHAAR',
+     documentNumber: documentNumber
+   });
+  
+  // QuickEKYC succeeded, return its response with api indicator
+  console.log('[Request OTP] QuickEKYC succeeded, using QuickEKYC response');
+  return { response: quickEKYResponse, data: quickEKYData, api: 'quickekyc' };
+}
+
+/**
+ * Verify Aadhar OTP using the specified integration
+ */
+async function verifyAadharOtpWithIntegration(otp: string, api: string, txnId?: string, client_id?: string): Promise<{ response: Response; data: any }> {
+  if (api === 'quickekyc') {
+    console.log('[Verify OTP] Using QuickEKYC integration');
+    const response = await callQuickEKYCVerifyOtpAPI(otp, client_id);
+    const data = await response.json();
+    return { response, data };
+  } else {
+    console.log('[Verify OTP] Using SurePare integration');
+    const response = await callSurePareVerifyOtpAPI(otp, txnId, client_id);
+    const data = await response.json();
+    return { response, data };
+  }
+}
 
 // Helper function to generate UUID
 function generateUUID(): string {
@@ -81,70 +442,15 @@ function normalizeQuickEKYCResponse(response: any, isOtpRequest: boolean): any {
   }
 }
 
-// Helper function to convert technical API errors to user-friendly messages
-const getUserFriendlyErrorMessage = (apiResponse: any, statusCode?: number, isQuickEKYCProvider: boolean = false): string => {
-  // Handle QuickEKYC specific errors
-  if (isQuickEKYCProvider) {
-    const message = apiResponse?.message || '';
-    const responseStatusCode = apiResponse?.status_code;
-    
-    if (message.includes('Aadhaar number is invalid') || message.includes('invalid')) {
-      return 'Please enter a valid 12-digit Aadhaar number';
-    }
-    
-    if (message.includes('OTP timed out') || message.includes('timeout')) {
-      return 'The OTP has expired. Please request a new one';
-    }
-    
-    if (message.includes('Verification Failed') || message.includes('verification')) {
-      return 'Verification failed. Please check your details and try again';
-    }
-    
-    if (responseStatusCode === 422) {
-      return message || 'Verification failed. Please check your details and try again';
-    }
-    
-    if (responseStatusCode === 500) {
-      return 'Service temporarily unavailable. Please try again later';
-    }
-    
-    if (responseStatusCode === 200 && apiResponse?.status === 'error') {
-      return message || 'Invalid request. Please try again';
-    }
-    
-    return message || 'Verification failed. Please check your details and try again';
+// Helper function to return server-side error messages
+// Returns the actual API error message for both first API (request OTP) and second API (verify OTP)
+const getUserFriendlyErrorMessage = (apiResponse: any, statusCode: number | undefined, isQuickEKYCProvider: boolean = false): string => {
+  // Return the actual server-side error message if available
+  if (apiResponse?.message) {
+    return apiResponse.message;
   }
   
-  // Handle Surepass API specific errors
-  if (apiResponse?.data?.valid_aadhaar === false || apiResponse?.message?.includes('invalid_aadhaar')) {
-    return 'Please enter a valid 12-digit Aadhaar number';
-  }
-  
-  if (apiResponse?.message?.includes('aadhaar_not_found')) {
-    return 'This Aadhaar number is not found in government records';
-  }
-  
-  if (apiResponse?.message?.includes('otp_expired') || apiResponse?.message?.includes('otp_timeout')) {
-    return 'The OTP has expired. Please request a new one';
-  }
-  
-  if (apiResponse?.message?.includes('invalid_otp') || apiResponse?.message?.includes('wrong_otp')) {
-    return 'Please enter the correct 6-digit OTP';
-  }
-  
-  if (apiResponse?.message?.includes('verification_failed')) {
-    return 'Verification failed. Please check your details and try again';
-  }
-  
-  if (apiResponse?.message?.includes('already_verified')) {
-    return 'This document has already been verified';
-  }
-  
-  if (apiResponse?.message?.includes('rate_limit')) {
-    return 'Too many requests. Please wait a moment and try again';
-  }
-  
-  // Handle HTTP status codes
+  // Fallback to generic messages only if no message is available
   if (statusCode === 429) {
     return 'Too many requests. Please wait a moment and try again';
   }
@@ -161,7 +467,7 @@ const getUserFriendlyErrorMessage = (apiResponse: any, statusCode?: number, isQu
     return 'Service not found. Please contact support';
   }
   
-  if (statusCode >= 500) {
+  if (statusCode && statusCode >= 500) {
     return 'Service temporarily unavailable. Please try again later';
   }
   
@@ -199,39 +505,14 @@ serve(async (req) => {
       hasOtp: !!otp,
       hasClientId: !!client_id,
       hasVerificationNotes: !!verification_notes,
-      documentNumber
+      // #974: never log the full Aadhaar number
+      documentNumber: maskDocNumber(documentNumber)
     });
-    
+    let currentProvider: 'quickekyc' | 'surepass' | 'unknown' = 'unknown';
     // Initialize Supabase client
     const supabaseUrl = Deno.env.get("SUPABASE_URL") || "";
     const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
-    
-    // Set up provider configuration for Aadhar actions
-    let baseUrl: string | null = null;
-    let apiKey: string | null = null;
-    let generateOtpEndpoint = "/api/v1/aadhaar-v2/generate-otp";
-    let submitOtpEndpoint = "/api/v1/aadhaar-v2/submit-otp";
-    
-    // Override baseUrl and apiKey for specific actions
-    if (action === 'requestAadharOtp' || action === 'verifyAadharOtp') {
-      if (isQuickEKYC) {
-        // QuickEKYC configuration
-        baseUrl = Deno.env.get("QUICKEKYC_BASE_ENDPOINT") || '';
-        apiKey = Deno.env.get("QUICKEKYC_API_KEY_PROD") || '';
-        // Endpoints remain the same for QuickEKYC
-        generateOtpEndpoint = "/api/v1/aadhaar-v2/generate-otp";
-        submitOtpEndpoint = "/api/v1/aadhaar-v2/submit-otp";
-        console.log(`Using QuickEKYC API for ${action}: ${baseUrl}`);
-      } else {
-        // Surepass configuration
-        baseUrl = Deno.env.get("SUREPASS_PRODUCTION_BASE_URL") || '';
-        apiKey = Deno.env.get("SUREPASS_PRODUCTION_API_KEY") || '';
-        generateOtpEndpoint = "/api/v1/aadhaar-v2/generate-otp";
-        submitOtpEndpoint = "/api/v1/aadhaar-v2/submit-otp";
-        console.log(`Using Surepass API for ${action}: ${baseUrl}`);
-      }
-    }
     
     // First, fetch document status IDs for governance, manual and rejected statuses
     console.log("Fetching document status IDs");
@@ -277,10 +558,25 @@ serve(async (req) => {
         { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
+
+    const { data: inProgressStatus, error: inProgressError } = await supabase
+      .from('document_status')
+      .select('id')
+      .eq('name', 'in-progress')
+      .single();
+
+    if (inProgressError) {
+      console.error("Error fetching in-progress status:", inProgressError);
+      return new Response(
+        JSON.stringify({ error: "Could not find in-progress status" }),
+        { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
     
     const governanceStatusId = governanceStatus?.id;
     const manualStatusId = manualStatus?.id;
     const rejectedStatusId = rejectedStatus?.id;
+    const inProgressStatusId = inProgressStatus?.id;
     
     console.log("Found status IDs:", {
       governance: governanceStatusId,
@@ -362,7 +658,7 @@ serve(async (req) => {
           );
         }
         
-        console.log("Manual verification successful. Updated document:", updateData);
+        console.log("Manual verification successful. Updated document:", updateData?.[0]?.id);
         
         // Check if all documents are verified for this employee
         const { data: employeeDocs, error: docsError } = await supabase
@@ -448,6 +744,7 @@ serve(async (req) => {
             document_status_id: governanceStatusId,
             verified_by: verified_by_employee_id,
             employee_docs_log: [...existingLogs, logEntry],
+            api_verification_status: 'completed',
             updated_at: new Date().toISOString()
           })
           .eq('id', documentId);
@@ -466,14 +763,15 @@ serve(async (req) => {
     
     // Handle Aadhar OTP request
     if (action === 'requestAadharOtp') {
-      // Check if document has had an OTP generated recently
+      // Check if document has had an OTP generated recently (and get stored otp_request_id for "still valid" path)
+      const { data: document, error: docError } = await supabase
+        .from('employee_documents')
+        .select('last_otp_generated, employee_id, params')
+        .eq('id', documentId)
+        .single();
+      const employeeId = document.employee_id;
+      let currentProvider: 'quickekyc' | 'surepass' = 'quickekyc';
       if (documentId) {
-        const { data: document, error: docError } = await supabase
-          .from('employee_documents')
-          .select('last_otp_generated')
-          .eq('id', documentId)
-          .single();
-        
         if (docError) {
           console.error("Error fetching document:", docError);
         } else if (document?.last_otp_generated) {
@@ -485,20 +783,28 @@ serve(async (req) => {
           console.log("Last OTP time:", lastOtpTime.toISOString());
           console.log("Time difference since last OTP (minutes):", timeDiffMinutes);
           
-          // OTP validity period: 3 minutes
-          const OTP_VALIDITY_MINUTES = 3;
+          // OTP validity period: Read from environment variable (in minutes), default to 10 minutes
+          const OTP_VALIDITY_MINUTES = getOtpValidityMinutes();
           
-          // If it's been less than 3 minutes, OTP is still valid
+          // If it's been less than the validity period, OTP is still valid
           if (timeDiffMinutes < OTP_VALIDITY_MINUTES) {
             // Calculate remaining validity time in seconds
             const remainingSeconds = Math.ceil((OTP_VALIDITY_MINUTES - timeDiffMinutes) * 60);
             console.log(`OTP still valid. ${remainingSeconds} seconds remaining for use.`);
             
+            // Use the request_id stored when OTP was generated (required for verify OTP API), not employee's client_id
+            const params = document?.params as { otp_request_id?: string } | undefined;
+            const clientIdForResponse = params?.otp_request_id ?? undefined;
+            
+            // Return success response with otpStatus to indicate OTP input should be shown
             return new Response(
               JSON.stringify({ 
-                error: "OTP already sent and still valid", 
+                success: true,
+                message: "OTP already sent and still valid. Please enter the OTP.",
                 cooldownRemaining: remainingSeconds,
-                otpStatus: "valid" 
+                otpStatus: "valid",
+                showOtpInput: true,
+                client_id: clientIdForResponse // OTP request_id from when OTP was generated (for verifyAadharOtp)
               }),
               { headers: { ...corsHeaders, "Content-Type": "application/json" } }
             );
@@ -508,57 +814,61 @@ serve(async (req) => {
         }
       }
       
-      if (!baseUrl || !apiKey) {
-        return new Response(
-          JSON.stringify({ error: "API configuration not found" }),
-          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
-      }
-      
       try {
-        if (!documentNumber) {
+        const { data: doc } = await supabase
+          .from('employee_documents')
+          .select('employee_id, document_type_id, document_number')
+          .eq('id', documentId)
+          .single();
+
+        // #974: Aadhaar is stored encrypted; decrypt server-side only for the provider call.
+        // Falls back to the request body number for legacy callers / rows.
+        // Providers expect 12 digits; the stored value is formatted "1234 5678 9012".
+        const aadhaarNumber = ((await decryptDocNumber(doc?.document_number)) || documentNumber || '').replace(/\D/g, '');
+        if (!aadhaarNumber) {
           return new Response(
             JSON.stringify({ error: "Document number is required" }),
             { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
           );
         }
+
+        const employeeId = doc?.employee_id;
+        const documentTypeId = doc?.document_type_id;
+        const requestGroupId = generateUUID();
+        // Call with fallback: QuickEKYC primary, SurePare secondary if status_code = 500
+        const { response: apiResponse, data: rawData, api: usedApi } = await requestAadharOtpWithFallback(
+          supabase,
+          aadhaarNumber,
+          employeeId,
+          documentId,
+          documentTypeId,
+          requestGroupId
+        );
         
-        const apiUrl = `${baseUrl}${generateOtpEndpoint}`;
-        console.log(`Making request to ${isQuickEKYC ? 'QuickEKYC' : 'Surepass'} API to generate OTP with base URL:`, apiUrl);
-        
-        // Prepare request headers and body based on provider
-        const requestHeaders: Record<string, string> = {
-          'Content-Type': 'application/json'
-        };
-        
-        // Only add Bearer token for Surepass, not for QuickEKYC
-        if (!isQuickEKYC) {
-          requestHeaders['Authorization'] = `Bearer ${apiKey}`;
-        }
-        
-        const requestBody: any = isQuickEKYC
-          ? { id_number: documentNumber, key: apiKey }
-          : { id_number: documentNumber };
-        
-        const response = await fetch(apiUrl, {
-          method: 'POST',
-          headers: requestHeaders,
-          body: JSON.stringify(requestBody)
-        });
-        
-        const rawData = await response.json();
-        console.log(`${isQuickEKYC ? 'QuickEKYC' : 'Surepass'} API response:`, JSON.stringify(rawData));
-        
+        console.log(`${usedApi === 'quickekyc' ? 'QuickEKYC' : 'SurePare'} API response:`, JSON.stringify(maskIdFieldsDeep(rawData)));
+        currentProvider = usedApi === 'quickekyc' ? 'quickekyc' : 'surepass';
+
         // Normalize QuickEKYC response to Surepass format
-        const data = isQuickEKYC ? normalizeQuickEKYCResponse(rawData, true) : rawData;
+        const isQuickEKYCUsed = usedApi === 'quickekyc';
+        const data = isQuickEKYCUsed ? normalizeQuickEKYCResponse(rawData, true) : rawData;
         
         // Handle API success case
         if (data.success) {
-          // Update document with timestamp of OTP generation
+          const otpRequestId = data.data?.client_id ?? data.client_id ?? rawData?.request_id?.toString();
           if (documentId) {
+            const { data: currentDoc } = await supabase
+              .from('employee_documents')
+              .select('params')
+              .eq('id', documentId)
+              .single();
+            const existingParams = (currentDoc?.params as Record<string, unknown>) ?? {};
+            const newParams = { ...existingParams, otp_request_id: otpRequestId ?? null };
             await supabase
               .from('employee_documents')
-              .update({ last_otp_generated: new Date().toISOString() })
+              .update({
+                last_otp_generated: new Date().toISOString(),
+                params: newParams
+              })
               .eq('id', documentId);
           }
           
@@ -567,31 +877,84 @@ serve(async (req) => {
               success: true, 
               message: data.message || "OTP sent successfully", 
               txnId: data.data?.txn_id || data.txn_id,
-              client_id: data.data?.client_id || data.client_id
+              client_id: data.data?.client_id || data.client_id,
+              api: usedApi, // Add api key to indicate which integration was used
+              request_group_id: requestGroupId
             }),
             { headers: { ...corsHeaders, "Content-Type": "application/json" } }
           );
         } else {
           // Log the technical error for debugging
-          console.error(`${isQuickEKYC ? 'QuickEKYC' : 'Surepass'} API error:`, rawData);
-          
-          // Check if error status_code exists (QuickEKYC error format)
-          // If status_code exists and is not 200, don't show details popup
+          console.error(`${usedApi === 'quickekyc' ? 'QuickEKYC' : 'SurePare'} API error:`, rawData);
+
+          const statusCode = rawData?.status_code ?? apiResponse?.status;
+          const isSensitiveStatusCode = statusCode === 429 || statusCode === 401 || statusCode === 403 || statusCode === 404;
+          const apiMessage = (rawData?.message ?? '').toString().toLowerCase();
+          const isInvalidAadhaarMessage = apiMessage.includes('invalid aadhaar') || apiMessage.includes('invalid aadhar');
+          const IN_PROGRESS_MSG = "Your verification request is being processed. In some cases, additional checks are required to ensure accuracy and compliance.";
+          const INVALID_AADHAAR_MSG = "The Aadhaar number you entered is invalid. Please check and try again.";
+          let userFriendlyMessage = getUserFriendlyErrorMessage(rawData, apiResponse?.status, isQuickEKYCUsed);
+          let error_key: string | undefined;
+
+          if (isInvalidAadhaarMessage) {
+            userFriendlyMessage = INVALID_AADHAAR_MSG;
+          } else if (!isSensitiveStatusCode && documentId) {
+            userFriendlyMessage = IN_PROGRESS_MSG;
+            error_key = "in-progress";
+            const { data: docForLog } = await supabase
+              .from('employee_documents')
+              .select('employee_docs_log')
+              .eq('id', documentId)
+              .single();
+            const existingLogs = docForLog?.employee_docs_log || [];
+            const logEntry = {
+              timestamp: new Date().toISOString(),
+              action: "request_aadhar_otp_failed",
+              response: maskIdFieldsDeep(rawData)
+            };
+            await supabase
+              .from('employee_documents')
+              .update({
+                employee_docs_log: [...existingLogs, logEntry],
+                verification_status: 'in-progress',
+                document_status_id: inProgressStatusId,
+                api_verification_status: 'failed',
+                api_verification_method: 'api',
+                api_verification_date: null,
+                updated_at: new Date().toISOString()
+              })
+              .eq('id', documentId);
+          }
+
           const hasErrorStatusCode = rawData.status_code && rawData.status_code !== 200;
-          
-          // Return user-friendly error message with 200 status to ensure frontend can access it
-          const userFriendlyMessage = getUserFriendlyErrorMessage(rawData, response.status, isQuickEKYC);
           return new Response(
-            JSON.stringify({ 
-              success: false, 
+            JSON.stringify({
+              success: false,
               error: userFriendlyMessage,
-              status_code: hasErrorStatusCode ? rawData.status_code : undefined
+              status_code: hasErrorStatusCode ? rawData.status_code : undefined,
+              ...(error_key !== undefined && { error_key })
             }),
             { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
           );
         }
       } catch (error) {
-        console.error(`Error calling ${isQuickEKYC ? 'QuickEKYC' : 'Surepass'} API:`, error);
+        await logVerificationError(supabase, {
+          employeeId,
+          documentId,
+          provider: currentProvider, 
+          statusCode: 500,
+          message:
+            error instanceof Error
+              ? error.message
+              : 'OTP verification failed due to unexpected error',
+          response: {
+            error: String(error)
+          },
+          documentTypeId: doc?.document_type_id ?? undefined,
+          documentTypeName: 'AADHAAR',
+          documentNumber: documentNumber
+        });
+        console.error(`Error calling API:`, error);
         return new Response(
           JSON.stringify({ success: false, error: "Unable to connect to verification service. Please try again later" }),
           { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
@@ -601,6 +964,14 @@ serve(async (req) => {
     
     // Handle Aadhar OTP verification
     else if (action === 'verifyAadharOtp') {
+      const { data: document } = await supabase
+          .from('employee_documents')
+          .select('employee_id, document_type_id')
+          .eq('id', documentId)
+          .single();
+
+      const employeeId = document.employee_id;
+      const documentTypeId = document?.document_type_id;
       // Only require OTP - txnId is now optional
       if (!otp) {
         console.error("Missing required field: OTP");
@@ -610,60 +981,75 @@ serve(async (req) => {
         );
       }
       
-      if (!baseUrl || !apiKey) {
-        return new Response(
-          JSON.stringify({ error: "API configuration not found" }),
-          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
-        );
+      // Use request body client_id, or the otp_request_id stored when OTP was generated (e.g. after user closed and reopened popup)
+      let clientIdForVerification = client_id;
+      if (!clientIdForVerification && documentId) {
+        console.log("client_id not provided in request, fetching from document params (otp_request_id)");
+        const { data: doc } = await supabase
+          .from('employee_documents')
+          .select('params, employee_id')
+          .eq('id', documentId)
+          .single();
+        const params = doc?.params as { otp_request_id?: string } | undefined;
+        if (params?.otp_request_id) {
+          clientIdForVerification = params.otp_request_id;
+          console.log("Using otp_request_id from document params for verify OTP");
+        } else if (doc?.employee_id) {
+          const { data: employee } = await supabase
+            .from('employees')
+            .select('client_id')
+            .eq('id', doc.employee_id)
+            .single();
+          if (employee?.client_id) {
+            clientIdForVerification = employee.client_id;
+            console.log("Fetched client_id from employee (fallback):", clientIdForVerification);
+          }
+        }
       }
       
+      // Get the 'api' key from request body to determine which integration to use
+      // This should match the 'api' key returned from requestAadharOtp
+      const requestApi = requestBody.api;
+      const useApi = requestApi === 'surepare' ? 'surepare' : 'quickekyc';
+      currentProvider = useApi === 'quickekyc' ? 'quickekyc' : 'surepass';
       try {
-        const apiUrl = `${baseUrl}${submitOtpEndpoint}`;
-        console.log(`Making request to ${isQuickEKYC ? 'QuickEKYC' : 'Surepass'} API to verify OTP with base URL:`, apiUrl);
+        // Call verify OTP using the integration specified by the 'api' key from first call
+        const { response: apiResponse, data: rawData } = await verifyAadharOtpWithIntegration(otp, useApi, txnId, clientIdForVerification);
         
-        // Prepare request headers and body based on provider
-        const requestHeaders: Record<string, string> = {
-          'Content-Type': 'application/json'
-        };
-        
-        // Only add Bearer token for Surepass, not for QuickEKYC
-        if (!isQuickEKYC) {
-          requestHeaders['Authorization'] = `Bearer ${apiKey}`;
-        }
-        
-        const requestBody: any = isQuickEKYC
-          ? { otp, key: apiKey }
-          : { otp };
-        
-        // Add txn_id if provided (for Surepass)
-        if (!isQuickEKYC && txnId) {
-          requestBody.txn_id = txnId;
-        }
-        
-        // Add client_id/request_id if provided
-        if (isQuickEKYC && client_id) {
-          // For QuickEKYC, we use request_id instead of client_id
-          requestBody.request_id = client_id;
-        } else if (!isQuickEKYC && client_id) {
-          requestBody.client_id = client_id;
-        }
-        
-        console.log("Submit OTP request body:", requestBody);
-        
-        const response = await fetch(apiUrl, {
-          method: 'POST',
-          headers: requestHeaders,
-          body: JSON.stringify(requestBody)
-        });
-        
-        const rawData = await response.json();
-        console.log(`${isQuickEKYC ? 'QuickEKYC' : 'Surepass'} API verification response:`, JSON.stringify(rawData));
+        console.log(`${useApi === 'quickekyc' ? 'QuickEKYC' : 'SurePare'} API verification response:`, JSON.stringify(maskIdFieldsDeep(rawData)));
         
         // Normalize QuickEKYC response to Surepass format
-        const data = isQuickEKYC ? normalizeQuickEKYCResponse(rawData, false) : rawData;
+        const isQuickEKYCUsed = useApi === 'quickekyc';
+        // #974: the Aadhaar number is masked before this response is persisted
+        // (api_response_data, docs log, audit log) or returned to the UI.
+        // The logic below only reads status, name, dob and address.
+        const data = maskIdFieldsDeep(isQuickEKYCUsed ? normalizeQuickEKYCResponse(rawData, false) : rawData);
         
+        const verifyRequestGroupId = String(
+          txnId ||
+          clientIdForVerification ||
+          data?.data?.txn_id ||
+          data?.data?.client_id ||
+          requestBody.request_group_id ||
+          generateUUID()
+        );
+        const verifySuccess = !!(data.success && data.status_code === 200);
+
+        await recordAadhaarApiCallEvent({
+          supabase,
+          employeeId,
+          documentId,
+          documentTypeId: documentTypeId ?? null,
+          provider: useApi === "quickekyc" ? "quickekyc" : "surepass",
+          primaryProvider: "quickekyc",
+          operation: "verify_otp",
+          isSuccess: verifySuccess,
+          requestGroupId: verifyRequestGroupId,
+          apiResponse: data,
+        });
+
         // Check status_code in API response
-        if (data.success && data.status_code === 200) {
+        if (verifySuccess) {
           // Persist API response meta for faster UI rendering; do NOT auto-approve
           if (documentId) {
             const { data: document } = await supabase
@@ -677,17 +1063,99 @@ serve(async (req) => {
               action: "verify_aadhar_otp",
               response: data
             };
+            await logVerificationSuccess(supabase, {
+              employeeId: employeeId,
+              documentId,
+              provider: useApi === 'quickekyc' ? 'quickekyc' : 'surepass',
+              statusCode: 200,
+              response: data,
+              documentTypeId: documentTypeId ?? undefined,
+              documentTypeName: 'AADHAAR',
+              documentNumber: documentNumber
+            });
+
+            // Extract personal_info from API response data
+            const apiData = data?.data || {};
+            let personalInfo: { dob?: string; address?: string } | null = null;
+            
+            // Extract dob and address if available
+            if (apiData.dob || apiData.address) {
+              personalInfo = {};
+              
+              // Format and store dob in YYYY-MM-DD format
+              if (apiData.dob) {
+                const dobStr = String(apiData.dob).trim();
+                
+                // Check if already in YYYY-MM-DD format (most common case)
+                if (/^\d{4}-\d{2}-\d{2}$/.test(dobStr)) {
+                  personalInfo.dob = dobStr;
+                } else {
+                  // Try to parse and format the date if in different format
+                  const dobDate = new Date(dobStr);
+                  if (!isNaN(dobDate.getTime())) {
+                    const year = dobDate.getFullYear();
+                    const month = String(dobDate.getMonth() + 1).padStart(2, '0');
+                    const day = String(dobDate.getDate()).padStart(2, '0');
+                    personalInfo.dob = `${year}-${month}-${day}`;
+                  } else {
+                    // If parsing fails, log warning but don't store invalid date
+                    console.warn('Invalid date format for dob:', dobStr);
+                  }
+                }
+              }
+              
+              // Concatenate address object into readable format
+              if (apiData.address && typeof apiData.address === 'object') {
+                const addr = apiData.address;
+                const addressParts: string[] = [];
+                
+                // Build address in logical order: house, street, landmark, po, vtc, subdist, dist, state, zip, country
+                if (addr.house) addressParts.push(addr.house);
+                if (addr.street) addressParts.push(addr.street);
+                if (addr.landmark) addressParts.push(addr.landmark);
+                if (addr.loc) addressParts.push(addr.loc);
+                if (addr.po) addressParts.push(addr.po);
+                if (addr.vtc) addressParts.push(addr.vtc);
+                if (addr.subdist && addr.subdist !== addr.vtc) addressParts.push(addr.subdist);
+                if (addr.dist) addressParts.push(addr.dist);
+                if (addr.state) addressParts.push(addr.state);
+                // Zip is at top level of apiData, not in address object
+                if (apiData.zip) addressParts.push(apiData.zip);
+                if (addr.country) addressParts.push(addr.country);
+                
+                // Join with comma and space, filter out empty strings
+                personalInfo.address = addressParts.filter(part => part && part.trim()).join(', ');
+              }
+            }
+            
+            const updateData: any = {
+              employee_docs_log: [...existingLogs, logEntry],
+              api_response_data: data,
+              api_verification_status: 'completed',
+              api_verification_method: 'api',
+              api_verification_date: new Date().toISOString(),
+              updated_at: new Date().toISOString(),
+              last_otp_generated: null // Clear OTP timestamp after successful verification
+            };
+            
+            // Add personal_info if we extracted it
+            if (personalInfo) {
+              updateData.personal_info = personalInfo;
+            }
+            
             await supabase
               .from('employee_documents')
-              .update({
-                employee_docs_log: [...existingLogs, logEntry],
-                api_response_data: data,
-                api_verification_status: 'completed',
-                api_verification_method: 'api',
-                api_verification_date: new Date().toISOString(),
-                updated_at: new Date().toISOString()
-              })
+              .update(updateData)
               .eq('id', documentId);
+
+            // Store verified Aadhaar name on the employee record
+            const aadharVerifiedName = (apiData.full_name || apiData.name || '').trim() || null;
+            if (aadharVerifiedName && employeeId) {
+              await supabase
+                .from('employees')
+                .update({ aadhar_verified_name: aadharVerifiedName })
+                .eq('id', employeeId);
+            }
           }
           return new Response(
             JSON.stringify({ 
@@ -698,7 +1166,8 @@ serve(async (req) => {
             { headers: { ...corsHeaders, "Content-Type": "application/json" } }
           );
         } else {
-          // Failed verification - update document with rejected status
+          // Failed verification - log the failure but don't set rejected status
+          // API failures should not automatically set the document to rejected status
           if (documentId) {
             // Fetch current logs
             const { data: document } = await supabase
@@ -717,31 +1186,31 @@ serve(async (req) => {
                 response: data
               };
               
-              await supabase
-                .from('employee_documents')
-                .update({
-                  employee_docs_log: [...existingLogs, logEntry],
-                  document_status_id: rejectedStatusId,
-                  verification_status: 'failed',
-                  api_response_data: data,
-                  api_verification_status: String(data?.status_code ?? rawData?.status_code ?? 'failed'),
-                  api_verification_method: 'api',
-                  api_verification_date: null,
-                  updated_at: new Date().toISOString()
-                })
-                .eq('id', documentId);
+              // Update only with log entry and API response data, but NOT document_status_id
+              // Don't set verification_status to 'failed' or rejectedStatusId
             }
           }
           
           // Log the technical error for debugging
-          console.error("OTP verification failed:", rawData);
+          console.error("OTP verification failed:", maskIdFieldsDeep(rawData));
           
           // Check if error status_code exists (QuickEKYC error format)
           // If status_code exists and is not 200, don't show details popup
           const hasErrorStatusCode = rawData.status_code && rawData.status_code !== 200;
           
           // Return user-friendly error message with 200 status to ensure frontend can access it
-          const userFriendlyMessage = getUserFriendlyErrorMessage(rawData, response.status, isQuickEKYC);
+          const userFriendlyMessage = getUserFriendlyErrorMessage(rawData, apiResponse.status, isQuickEKYCUsed);
+           await logVerificationError(supabase, {
+              employeeId: employeeId,
+              documentId,
+              provider: useApi === 'quickekyc' ? 'quickekyc' : 'surepass',
+              statusCode: data.status_code ?? apiResponse.status ?? 200,
+              message: data.message || "OTP verification failed",
+              response: data,
+              documentTypeId: documentTypeId ?? undefined,
+              documentTypeName: 'AADHAAR',
+              documentNumber: documentNumber
+            });
           return new Response(
             JSON.stringify({ 
               success: false, 
@@ -752,7 +1221,42 @@ serve(async (req) => {
           );
         }
       } catch (error) {
-        console.error(`Error verifying OTP with ${isQuickEKYC ? 'QuickEKYC' : 'Surepass'} API:`, error);
+        const verifyRequestGroupId = String(
+          txnId ||
+          clientIdForVerification ||
+          requestBody.request_group_id ||
+          generateUUID()
+        );
+        await recordAadhaarApiCallEvent({
+          supabase,
+          employeeId,
+          documentId,
+          documentTypeId: documentTypeId ?? null,
+          provider: useApi === "quickekyc" ? "quickekyc" : "surepass",
+          primaryProvider: "quickekyc",
+          operation: "verify_otp",
+          isSuccess: false,
+          requestGroupId: verifyRequestGroupId,
+          apiResponse: { error: String(error) },
+        });
+
+        await logVerificationError(supabase, {
+          employeeId,
+          documentId,
+          provider: currentProvider, 
+          statusCode: 500,
+          message:
+            error instanceof Error
+              ? error.message
+              : 'OTP verification failed due to unexpected error',
+          response: {
+            error: String(error)
+          },
+          documentTypeId: documentTypeId ?? undefined,
+          documentTypeName: 'AADHAAR',
+          documentNumber: documentNumber
+        });
+        console.error(`Error verifying OTP with ${useApi === 'quickekyc' ? 'QuickEKYC' : 'SurePare'} API:`, error);
         return new Response(
           JSON.stringify({ success: false, error: "Unable to connect to verification service. Please try again later" }),
           { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
@@ -794,7 +1298,7 @@ serve(async (req) => {
               employee_docs_log: [...existingLogs, logEntry],
               document_status_id: rejectedStatusId,
               verification_status: 'failed',
-              verified_by: null,
+              verified_by: verified_by_employee_id || null,
               reject_reason: reject_reason || "Document verification rejected",
               api_verification_date: null,
               updated_at: new Date().toISOString()

@@ -16,15 +16,34 @@ import { AlertTriangle, Building, Banknote, CreditCard, Loader2, X, FileText, Us
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { useEmployeeVerification } from '@/contexts/employee-verification/EmployeeVerificationContext';
 import { useToast } from '@/hooks/use-toast';
-import { Textarea } from '@/components/ui/textarea';
+import { TextareaWithVoice } from '@/components/ui/textarea-with-voice';
 import { Label } from '@/components/ui/label';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/AuthContext';
 
+interface BankStatementData {
+  ifsc_details?: Record<string, unknown>;
+  account_number?: string;
+  account_holder_name?: string;
+  bank_name?: string;
+  centre?: string;
+  address?: string;
+  Center?: string;
+  Address?: string;
+  [key: string]: unknown;
+}
+
+interface BankStatementDetails {
+  success?: boolean;
+  status_code?: number;
+  message?: string;
+  data?: BankStatementData;
+}
+
 interface BankStatementDetailsDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  statementDetails: any;
+  statementDetails: BankStatementDetails;
   documentId?: string;
   onVerificationUpdate?: () => void;
   readOnly?: boolean;
@@ -78,7 +97,7 @@ const BankStatementDetailsDialog: React.FC<BankStatementDetailsDialogProps> = ({
   };
 
   // Helper function to format field values
-  const formatFieldValue = (value: any) => {
+  const formatFieldValue = (value: unknown) => {
     if (value === null || value === undefined) {
       return '—';
     }
@@ -386,7 +405,7 @@ const BankStatementDetailsDialog: React.FC<BankStatementDetailsDialogProps> = ({
               <Label htmlFor="rejectReason" className="text-sm font-medium">
                 Reason for reject <span className="text-red-500">*</span>
               </Label>
-              <Textarea
+              <TextareaWithVoice
                 id="rejectReason"
                 value={rejectReason}
                 onChange={(e) => setRejectReason(e.target.value)}

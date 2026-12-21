@@ -26,6 +26,7 @@ interface FilesDialogProps {
   verificationType?: string; // e.g., 'police', 'court_case', etc.
   onRefresh?: () => void;
   onCloseWithFilesCount?: (count: number) => void;
+  isReadOnly?: boolean;
 }
 
 const FilesDialog: React.FC<FilesDialogProps> = ({
@@ -38,6 +39,7 @@ const FilesDialog: React.FC<FilesDialogProps> = ({
   verificationType = 'police',
   onRefresh,
   onCloseWithFilesCount,
+  isReadOnly = false,
 }) => {
   const { toast } = useToast();
   const [newFiles, setNewFiles] = useState<FileItem[]>([]);
@@ -62,16 +64,18 @@ const FilesDialog: React.FC<FilesDialogProps> = ({
     const t = (verificationType || '').toLowerCase();
     if (t.includes('police')) return 'police';
     if (t === '' || t === 'manual') return 'manual';
-    return t.replace(/[^a-z0-9\-]/g, '-');
+    return t.replace(/[^a-z0-9-]/g, '-');
   }, [verificationType]);
 
-  const toFriendlyStorageError = (err: any): string => {
+  const toFriendlyStorageError = (err: unknown): string => {
     console.log(err, "FileError");
     try {
-      const src = err?.parsed ?? err; // prefer parsed JSON from xhr
-      const status = src?.statusCode ?? src?.status ?? err?.status ?? err?.code;
-      const errorField = src?.error ?? err?.error;
-      const msgField = src?.message ?? err?.message;
+      const src = (err as Record<string, unknown>)?.parsed ?? err; // prefer parsed JSON from xhr
+      const asRecord = src as Record<string, unknown>;
+      const errRecord = err as Record<string, unknown>;
+      const status = asRecord?.statusCode ?? asRecord?.status ?? errRecord?.status ?? errRecord?.code;
+      const errorField = asRecord?.error ?? errRecord?.error;
+      const msgField = asRecord?.message ?? errRecord?.message;
       if (status === 409) {
         return 'File already exists in storage. Rename the file or delete the existing one and try again.';
       }
@@ -79,13 +83,17 @@ const FilesDialog: React.FC<FilesDialogProps> = ({
       if (/duplicate|already exists/.test(combined)) {
         return 'File already exists in storage. Rename the file or delete the existing one and try again.';
       }
-    } catch (_) {}
+    } catch (_) { /* ignore */ }
     return 'Something went wrong. Please retry after some time.';
   };
 
-  const pickErrorMessage = (err: any): string => {
+  const pickErrorMessage = (err: unknown): string => {
     console.log(err,"pickErrorMessage");
-    const hasStatus = !!(err?.parsed?.statusCode || err?.statusCode || err?.status || err?.code);
+    const e = err as Record<string, unknown>;
+    const hasStatus = !!(
+      (e?.parsed as Record<string, unknown>)?.statusCode ||
+      e?.statusCode || e?.status || e?.code
+    );
     return hasStatus ? toFriendlyStorageError(err) : 'Something went wrong. Please retry after some time.';
   };
 
@@ -116,7 +124,7 @@ const FilesDialog: React.FC<FilesDialogProps> = ({
     }
   }, [open]);
 
-  const validateFile = (file: File): boolean => {
+  const validateFile = useCallback((file: File): boolean => {
     const validTypes = ['image/jpeg', 'image/jpg', 'image/png', 'application/pdf'];
     if (!validTypes.includes(file.type)) {
       setUiError('Please upload JPG, PNG, or PDF files only');
@@ -141,7 +149,7 @@ const FilesDialog: React.FC<FilesDialogProps> = ({
 
     setUiError(null);
     return true;
-  };
+  }, [toast]);
 
   const processFile = (file: File): Promise<FileItem> => {
     return new Promise((resolve, reject) => {
@@ -163,6 +171,7 @@ const FilesDialog: React.FC<FilesDialogProps> = ({
   };
 
   const handleFileSelection = useCallback(async (fileList: FileList | null) => {
+    if (isReadOnly) return;
     if (!fileList || fileList.length === 0) return;
 
     const validFiles: File[] = [];
@@ -186,7 +195,7 @@ const FilesDialog: React.FC<FilesDialogProps> = ({
         variant: 'destructive',
       });
     }
-  }, [toast]);
+  }, [isReadOnly, toast, validateFile]);
 
   const handleFileInput = (e: React.ChangeEvent<HTMLInputElement>) => {
     handleFileSelection(e.target.files);
@@ -195,14 +204,16 @@ const FilesDialog: React.FC<FilesDialogProps> = ({
 
   const handleDrop = useCallback((e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
+    if (isReadOnly) return;
     handleFileSelection(e.dataTransfer.files);
-  }, [handleFileSelection]);
+  }, [handleFileSelection, isReadOnly]);
 
   const handleDragOver = useCallback((e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
   }, []);
 
   const handleRemoveNewFile = (id: string) => {
+    if (isReadOnly) return;
     setNewFiles((prev) => prev.filter((file) => file.id !== id));
   };
 
@@ -220,13 +231,13 @@ const FilesDialog: React.FC<FilesDialogProps> = ({
           resolve();
         } else {
           let message = `Upload failed with status ${xhr.status}`;
-          let parsed: any = null;
+          let parsed: Record<string, unknown> | null = null;
           if (xhr.responseText) {
             try {
-              parsed = JSON.parse(xhr.responseText);
+              parsed = JSON.parse(xhr.responseText) as Record<string, unknown>;
               // Common Supabase Storage error shape: { statusCode, error, message }
-              if (parsed?.message) message = parsed.message;
-              else if (parsed?.error) message = parsed.error;
+              if (parsed?.message) message = parsed.message as string;
+              else if (parsed?.error) message = parsed.error as string;
             } catch {
               message = `${xhr.status}: ${xhr.responseText}`;
             }
@@ -235,10 +246,11 @@ const FilesDialog: React.FC<FilesDialogProps> = ({
           if (xhr.status === 409) {
             message = 'File already exists in storage. Rename the file or delete the existing one and try again.';
           }
-          const error = new Error(message) as any;
-          (error).status = xhr.status;
-          (error).raw = xhr.responseText;
-          if (parsed) (error).parsed = parsed;
+          const error = Object.assign(new Error(message), {
+            status: xhr.status,
+            raw: xhr.responseText,
+            parsed: parsed ?? undefined,
+          });
           reject(error);
         }
       };
@@ -249,6 +261,7 @@ const FilesDialog: React.FC<FilesDialogProps> = ({
   };
 
   const handleUpload = async () => {
+    if (isReadOnly) return;
     if (newFiles.length === 0) {
       toast({
         title: 'No files selected',
@@ -267,9 +280,8 @@ const FilesDialog: React.FC<FilesDialogProps> = ({
       const baseFolderPath = `${clientId}/${employeeId}/${documentId}/${normalizedType}`;
 
       const uploadPromises = newFiles.map(async (fileItem, idx) => {
-        try {
-          const base64Data = fileItem.base64.includes(',') 
-            ? fileItem.base64.split(',')[1] 
+          const base64Data = fileItem.base64.includes(',')
+            ? fileItem.base64.split(',')[1]
             : fileItem.base64;
           const byteCharacters = atob(base64Data);
           const byteNumbers = new Array(byteCharacters.length);
@@ -310,20 +322,13 @@ const FilesDialog: React.FC<FilesDialogProps> = ({
             contentType: fileItem.type || 'application/octet-stream',
             size: fileItem.size,
           };
-        } catch (err: any) {
-          // const errorMsg = pickErrorMessage(err);
-          // setTimeout(() => {
-          //   showErrorOnce('Upload failed', `${fileItem.name}: ${errorMsg}`);
-          // }, 0);
-          // setUploadItems((prev) => prev.map((it, i) => i === idx ? { ...it, status: 'error' as const, error: errorMsg } : it));
-          throw err;
-        }
       });
 
+      type UploadedFileInfo = { objectPath: string; fileName: string; contentType: string; size: number };
       const uploadedFiles = await Promise.allSettled(uploadPromises);
       const successfulFiles = uploadedFiles
         .filter((r) => r.status === 'fulfilled')
-        .map((r) => (r as PromiseFulfilledResult<any>).value);
+        .map((r) => (r as PromiseFulfilledResult<UploadedFileInfo>).value);
 
       if (successfulFiles.length === 0) {
         throw new Error('All file uploads failed');
@@ -342,7 +347,7 @@ const FilesDialog: React.FC<FilesDialogProps> = ({
       });
 
       // Optimistic update
-      const optimistic: FileInfo[] = successfulFiles.map((f: any) => ({
+      const optimistic: FileInfo[] = successfulFiles.map((f) => ({
         objectPath: f.objectPath,
         fileName: f.fileName,
         contentType: f.contentType,
@@ -355,7 +360,7 @@ const FilesDialog: React.FC<FilesDialogProps> = ({
         await new Promise(resolve => setTimeout(resolve, 1500));
         onRefresh();
       }
-    } catch (error: any) {
+    } catch (error) {
       // const message = pickErrorMessage(error);
       // showErrorOnce('Error', message);
     } finally {
@@ -365,6 +370,7 @@ const FilesDialog: React.FC<FilesDialogProps> = ({
   };
 
   const handleDelete = async (file: FileInfo) => {
+    if (isReadOnly) return;
     setDeleting(true);
     setDeletingFileName(file.fileName);
     try {
@@ -386,8 +392,8 @@ const FilesDialog: React.FC<FilesDialogProps> = ({
         await new Promise(r => setTimeout(r, 300));
         onRefresh();
       }
-    } catch (err: any) {
-      toast({ title: 'Delete failed', description: err?.message || 'Unknown error', variant: 'destructive' });
+    } catch (err) {
+      toast({ title: 'Delete failed', description: err instanceof Error ? err.message : 'Unknown error', variant: 'destructive' });
     } finally {
       setDeleting(false);
       setDeletingFileName(null);
@@ -406,10 +412,10 @@ const FilesDialog: React.FC<FilesDialogProps> = ({
       }
 
       window.open(signed.data.signedUrl, '_blank');
-    } catch (error: any) {
+    } catch (error) {
       toast({
         title: 'Error',
-        description: error?.message || 'Failed to download file',
+        description: error instanceof Error ? error.message : 'Failed to download file',
         variant: 'destructive',
       });
     }
@@ -426,8 +432,8 @@ const FilesDialog: React.FC<FilesDialogProps> = ({
       }
 
       window.open(signed.data.signedUrl, '_blank', 'noopener,noreferrer');
-    } catch (error: any) {
-      toast({ title: 'Error', description: error?.message || 'Failed to open file', variant: 'destructive' });
+    } catch (error) {
+      toast({ title: 'Error', description: error instanceof Error ? error.message : 'Failed to open file', variant: 'destructive' });
     }
   };
 
@@ -456,7 +462,7 @@ const FilesDialog: React.FC<FilesDialogProps> = ({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto overflow-x-hidden">
         <DialogHeader>
-          <DialogTitle>Manage Files</DialogTitle>
+          <DialogTitle>{isReadOnly ? 'Files' : 'Manage Files'}</DialogTitle>
         </DialogHeader>
 
         {uiError && (
@@ -467,69 +473,71 @@ const FilesDialog: React.FC<FilesDialogProps> = ({
 
         {/* Upload new files section */}
         <div className="space-y-4">
-          <div>
-            <h3 className="text-sm font-medium mb-2">Upload New Files</h3>
-            <div
-              className="border-2 border-dashed border-gray-300 rounded-md p-6 flex flex-col items-center justify-center bg-gray-50 cursor-pointer hover:bg-gray-100 transition-colors"
-              onDrop={handleDrop}
-              onDragOver={handleDragOver}
-              onClick={() => document.getElementById('file-input-files-dialog')?.click()}
-            >
-              <Upload className="h-8 w-8 text-gray-400 mb-2" />
-              <p className="text-sm text-gray-500 mb-2">
-                Drag and drop files here, or click to select files
-              </p>
-              <p className="text-xs text-gray-400 mb-4">
-                Supported formats: JPG, PNG, PDF • Max file size: 5MB
-              </p>
-              <input
-                id="file-input-files-dialog"
-                type="file"
-                multiple
-                accept="image/*,.pdf"
-                onChange={handleFileInput}
-                className="hidden"
-              />
-              <Button type="button" variant="outline" size="sm" disabled={uploading}>
-                Browse Files
-              </Button>
-            </div>
-
-            {newFiles.length > 0 && (
-              <div className="mt-4 space-y-2">
-                {newFiles.map((file) => (
-                  <div key={file.id} className="flex items-start justify-between p-2 bg-gray-50 rounded gap-2">
-                    <div className="flex items-start gap-2 flex-1 min-w-0 overflow-hidden">
-                      <File className="h-4 w-4 text-gray-500 flex-shrink-0 mt-0.5" />
-                      <div className="min-w-0 flex-1 overflow-hidden">
-                        <span className="text-sm break-words break-all block">{file.name}</span>
-                        <span className="text-xs text-gray-500 block mt-1">({formatFileSize(file.size)})</span>
-                      </div>
-                    </div>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => handleRemoveNewFile(file.id)}
-                      disabled={uploading}
-                      className="flex-shrink-0"
-                    >
-                      <X className="h-4 w-4" />
-                    </Button>
-                  </div>
-                ))}
-                <Button
-                  type="button"
-                  onClick={handleUpload}
-                  disabled={uploading || newFiles.length === 0}
-                  className="w-full"
-                >
-                  <Upload className="h-4 w-4 mr-2" />
-                  Upload Files
+          {!isReadOnly && (
+            <div>
+              <h3 className="text-sm font-medium mb-2">Upload New Files</h3>
+              <div
+                className="border-2 border-dashed border-gray-300 rounded-md p-6 flex flex-col items-center justify-center bg-gray-50 cursor-pointer hover:bg-gray-100 transition-colors"
+                onDrop={handleDrop}
+                onDragOver={handleDragOver}
+                onClick={() => document.getElementById('file-input-files-dialog')?.click()}
+              >
+                <Upload className="h-8 w-8 text-gray-400 mb-2" />
+                <p className="text-sm text-gray-500 mb-2">
+                  Drag and drop files here, or click to select files
+                </p>
+                <p className="text-xs text-gray-400 mb-4">
+                  Supported formats: JPG, PNG, PDF • Max file size: 5MB
+                </p>
+                <input
+                  id="file-input-files-dialog"
+                  type="file"
+                  multiple
+                  accept="image/*,.pdf"
+                  onChange={handleFileInput}
+                  className="hidden"
+                />
+                <Button type="button" variant="outline" size="sm" disabled={uploading}>
+                  Browse Files
                 </Button>
               </div>
-            )}
-          </div>
+
+              {newFiles.length > 0 && (
+                <div className="mt-4 space-y-2">
+                  {newFiles.map((file) => (
+                    <div key={file.id} className="flex items-start justify-between p-2 bg-gray-50 rounded gap-2">
+                      <div className="flex items-start gap-2 flex-1 min-w-0 overflow-hidden">
+                        <File className="h-4 w-4 text-gray-500 flex-shrink-0 mt-0.5" />
+                        <div className="min-w-0 flex-1 overflow-hidden">
+                          <span className="text-sm break-words break-all block">{file.name}</span>
+                          <span className="text-xs text-gray-500 block mt-1">({formatFileSize(file.size)})</span>
+                        </div>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => handleRemoveNewFile(file.id)}
+                        disabled={uploading}
+                        className="flex-shrink-0"
+                      >
+                        <X className="h-4 w-4" />
+                      </Button>
+                    </div>
+                  ))}
+                  <Button
+                    type="button"
+                    onClick={handleUpload}
+                    disabled={uploading || newFiles.length === 0}
+                    className="w-full"
+                  >
+                    <Upload className="h-4 w-4 mr-2" />
+                    Upload Files
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Existing files section */}
           <div>
@@ -550,19 +558,21 @@ const FilesDialog: React.FC<FilesDialogProps> = ({
                         </p>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 flex-shrink-0">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="text-red-600 hover:text-red-700"
-                        onClick={() => handleDelete(file)}
-                        disabled={deleting}
-                        title="Delete file"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
-                    </div>
+                    {!isReadOnly && (
+                      <div className="flex items-center gap-2 flex-shrink-0">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="text-red-600 hover:text-red-700"
+                          onClick={() => handleDelete(file)}
+                          disabled={deleting}
+                          title="Delete file"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
@@ -605,4 +615,3 @@ const FilesDialog: React.FC<FilesDialogProps> = ({
 };
 
 export default FilesDialog;
-

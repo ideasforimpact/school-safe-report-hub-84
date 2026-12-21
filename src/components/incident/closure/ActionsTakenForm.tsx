@@ -1,7 +1,8 @@
 
 import React from 'react';
 import { Action } from '@/types/incident';
-import { Textarea } from '@/components/ui/textarea';
+import { TextareaWithVoice } from '@/components/ui/textarea-with-voice';
+import { NOTES__MAX_LENGTH } from '@/components/constants';
 
 interface ActionsTakenFormProps {
   actions: Action[];
@@ -19,19 +20,19 @@ const ActionsTakenForm: React.FC<ActionsTakenFormProps> = ({
   return (
     <div className="space-y-2">
       <h3 className="font-medium">Actions Taken <span className="text-red-500">*</span></h3>
-      <p className="text-sm text-gray-600">
+      <p className="text-md text-gray-600">
         List all actions taken to resolve this incident
       </p>
       <div className="space-y-2">
-        <Textarea
+        <TextareaWithVoice
           placeholder="Describe what was done to address the incident"
           value={currentAction.description}
           onChange={(e) => setCurrentAction(prev => ({ ...prev, description: e.target.value }))}
-          className="min-h-[100px]"
-          maxLength={200}
+          className="min-h-[100px] text-md"
+          maxLength={NOTES__MAX_LENGTH}
         />
         <div className="text-right text-sm text-gray-500">
-          {currentAction.description.length}/200 characters
+          {currentAction.description.length}/{NOTES__MAX_LENGTH} characters
         </div>
       </div>
     </div>

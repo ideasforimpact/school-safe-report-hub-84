@@ -1,11 +1,13 @@
 
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Textarea } from '@/components/ui/textarea';
+import { TextareaWithVoice } from '@/components/ui/textarea-with-voice';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
+import { templateService } from '@/services/assessment/templateService';
+import { ASSESSMENT_TITLE } from '@/components/constants';
 
 interface TemplateBasicInfoProps {
   title: string;
@@ -16,6 +18,7 @@ interface TemplateBasicInfoProps {
   setType: (type: string) => void;
   isActive: boolean;
   setIsActive: (isActive: boolean) => void;
+  typeRef?: React.RefObject<HTMLButtonElement>;
 }
 
 const TemplateBasicInfo: React.FC<TemplateBasicInfoProps> = ({
@@ -26,38 +29,73 @@ const TemplateBasicInfo: React.FC<TemplateBasicInfoProps> = ({
   type,
   setType,
   isActive,
-  setIsActive
+  setIsActive,
+  typeRef
 }) => {
   const [titleError, setTitleError] = useState<string | null>(null);
+  const [templateTypes, setTemplateTypes] = useState<string[]>([]);
+  const [loadingTypes, setLoadingTypes] = useState(true);
 
-  const templateTypes = [
-    'Safety',
-    'Compliance',
-    'Risk',
-    'Quality',
-    'Environmental',
-    'Security',
-    'Training',
-    'Maintenance'
-  ];
+  useEffect(() => {
+    const fetchTemplateTypes = async () => {
+      try {
+        const categories = await templateService.getTemplateCategories();
+        setTemplateTypes(categories);
+      } catch (error) {
+        console.error('Error fetching template categories:', error);
+      } finally {
+        setLoadingTypes(false);
+      }
+    };
+
+    fetchTemplateTypes();
+  }, []);
+
+  useEffect(() => {
+    if (!type || templateTypes.length === 0) return;
+
+    const normalizedType = type.trim().toLowerCase();
+    const matched = templateTypes.find(
+      (category) => category.trim().toLowerCase() === normalizedType
+    );
+
+    if (matched && matched !== type) {
+      setType(matched);
+    }
+  }, [type, templateTypes, setType]);
+
+  const selectOptions = useMemo(() => {
+    const normalizedType = type.trim().toLowerCase();
+    const hasMatchingType = templateTypes.some(
+      (category) => category.trim().toLowerCase() === normalizedType
+    );
+
+    if (type && !hasMatchingType) {
+      return [type, ...templateTypes];
+    }
+
+    return templateTypes;
+  }, [type, templateTypes]);
 
   // Validation function for template title (no special characters allowed)
   const isValidTemplateTitle = (value: string) => {
-    return /^[a-zA-Z0-9\s]{1,25}$/.test(value);
+    return new RegExp(`^[a-zA-Z0-9\\s]{1,${ASSESSMENT_TITLE}}$`).test(value);
   };
 
   const handleTitleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const value = e.target.value;
     setTitle(value);
-    
+
     // Clear error if field is empty (user is typing)
     if (value === '') {
       setTitleError(null);
       return;
     }
-    
+
     // Validate as user types
-    if (!isValidTemplateTitle(value)) {
+    if (value.length > ASSESSMENT_TITLE) {
+      setTitleError(`Template title cannot exceed ${ASSESSMENT_TITLE} characters`);
+    } else if (!isValidTemplateTitle(value)) {
       setTitleError('Template title can only contain letters, numbers, and spaces');
     } else {
       setTitleError(null);
@@ -77,7 +115,7 @@ const TemplateBasicInfo: React.FC<TemplateBasicInfoProps> = ({
             value={title}
             onChange={handleTitleChange}
             placeholder="Enter template title"
-            maxLength={25}
+            maxLength={ASSESSMENT_TITLE}
             required
             className={titleError ? 'border-red-500' : ''}
           />
@@ -88,7 +126,7 @@ const TemplateBasicInfo: React.FC<TemplateBasicInfoProps> = ({
         
         <div>
           <Label htmlFor="description">Description (Optional)</Label>
-          <Textarea
+          <TextareaWithVoice
             id="description"
             value={description}
             onChange={(e) => setDescription(e.target.value)}
@@ -99,13 +137,19 @@ const TemplateBasicInfo: React.FC<TemplateBasicInfoProps> = ({
         </div>
         
         <div>
-          <Label htmlFor="type">Assessment Type</Label>
-          <Select value={type} onValueChange={setType}>
-            <SelectTrigger>
+          <Label htmlFor="type">Assessment Type <span className="text-red-500">*</span></Label>
+          <Select
+            value={type || ''}
+            disabled={loadingTypes}
+            onValueChange={(value) => {
+              setType(value);
+            }}
+          >
+            <SelectTrigger ref={typeRef}>
               <SelectValue placeholder="Select assessment type" />
             </SelectTrigger>
             <SelectContent>
-              {templateTypes.map((templateType) => (
+              {selectOptions.map((templateType) => (
                 <SelectItem key={templateType} value={templateType}>
                   {templateType}
                 </SelectItem>

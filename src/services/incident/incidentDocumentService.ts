@@ -10,7 +10,7 @@ export interface IncidentDocument {
   url: string;
   path: string;
   uploadedAt: string;
-  source?: 'incident' | 'comment';
+  source?: 'incident' | 'closure' | 'comment';
   commentId?: string;
 }
 
@@ -64,14 +64,14 @@ export const incidentDocumentService = {
       console.log('Successfully uploaded files via edge function:', data.documents?.length || 0);
 
       // Convert edge function response to IncidentDocument format
-      const uploadedDocuments: IncidentDocument[] = (data.documents || []).map((doc: any) => ({
-        id: doc.id,
-        name: doc.name,
-        type: doc.type,
-        size: doc.size,
+      const uploadedDocuments: IncidentDocument[] = (data.documents || []).map((doc: Record<string, unknown>) => ({
+        id: doc.id as string,
+        name: doc.name as string,
+        type: doc.type as string,
+        size: doc.size as number,
         url: '', // Edge function only returns path, URL will be generated when needed
-        path: doc.path,
-        uploadedAt: doc.uploadedAt
+        path: doc.path as string,
+        uploadedAt: doc.uploadedAt as string
       }));
 
       return uploadedDocuments;
@@ -111,14 +111,14 @@ export const incidentDocumentService = {
       console.log('Successfully uploaded files and updated incident via edge function:', data.documents?.length || 0);
 
       // Convert edge function response to IncidentDocument format
-      const uploadedDocuments: IncidentDocument[] = (data.documents || []).map((doc: any) => ({
-        id: doc.id,
-        name: doc.name,
-        type: doc.type,
-        size: doc.size,
+      const uploadedDocuments: IncidentDocument[] = (data.documents || []).map((doc: Record<string, unknown>) => ({
+        id: doc.id as string,
+        name: doc.name as string,
+        type: doc.type as string,
+        size: doc.size as number,
         url: '', // Edge function only returns path, URL will be generated when needed
-        path: doc.path,
-        uploadedAt: doc.uploadedAt
+        path: doc.path as string,
+        uploadedAt: doc.uploadedAt as string
       }));
 
       return uploadedDocuments;
@@ -143,7 +143,7 @@ export const incidentDocumentService = {
 
     const { error } = await supabase
       .from('incidents')
-      .update({ documents: documentsForStorage as any })
+      .update({ documents: documentsForStorage as unknown as import('@/integrations/supabase/types').Json })
       .eq('id', incidentId);
 
     if (error) {
@@ -152,6 +152,22 @@ export const incidentDocumentService = {
     }
 
     console.log('Successfully updated incident documents in database for incident:', incidentId);
+  },
+
+  // Convert the raw `incidents.documents` JSON column back to IncidentDocument[].
+  // Pulled out so callers that already have the incident row loaded (e.g. the
+  // detail page) can reuse this without an extra direct table fetch.
+  mapStoredDocuments(storedDocuments: Array<Record<string, unknown>> | null | undefined): IncidentDocument[] {
+    return (storedDocuments || []).map((doc): IncidentDocument => ({
+      id: doc.id || '',
+      name: doc.name || '',
+      type: doc.type || '',
+      size: doc.size || 0,
+      url: doc.path ? this.getPublicUrl(doc.path) : (doc.url || ''), // Generate URL from path if available
+      path: doc.path || '',
+      uploadedAt: doc.uploadedAt || new Date().toISOString(),
+      source: 'incident'
+    }));
   },
 
   // Get incident documents
@@ -167,17 +183,59 @@ export const incidentDocumentService = {
       throw error;
     }
 
-    // Convert from stored format back to IncidentDocument[]
-    const storedDocuments = data?.documents as any[];
-    return (storedDocuments || []).map((doc: any): IncidentDocument => ({
-      id: doc.id || '',
-      name: doc.name || '',
-      type: doc.type || '',
-      size: doc.size || 0,
-      url: doc.path ? this.getPublicUrl(doc.path) : (doc.url || ''), // Generate URL from path if available
-      path: doc.path || '',
-      uploadedAt: doc.uploadedAt || new Date().toISOString()
-    }));
+    return this.mapStoredDocuments(data?.documents as Array<Record<string, unknown>>);
+  },
+
+  /** Closure attachments: fetch via edge function (public URLs + metadata). */
+  async fetchClosureDocuments(incidentId: string): Promise<IncidentDocument[]> {
+    try {
+      const { data, error } = await supabase.functions.invoke(
+        'get-closure-documents',
+        {
+          body: { incident_id: incidentId },
+        }
+      );
+
+      if (error) {
+        console.error('Error fetching closure documents:', error);
+        return [];
+      }
+
+      if (data?.error) {
+        console.error('get-closure-documents:', data.error);
+        return [];
+      }
+
+      const docs = (data?.documents || []) as Array<{
+        id: string;
+        name: string;
+        type: string;
+        size: number;
+        url: string;
+        path: string;
+        uploadedAt: string;
+        source?: string;
+      }>;
+
+      return docs.map(
+        (doc): IncidentDocument => ({
+          id: doc.id,
+          name: doc.name,
+          type: doc.type,
+          size: typeof doc.size === 'number' ? doc.size : 0,
+          url: doc.url || '',
+          path: doc.path || '',
+          uploadedAt:
+            typeof doc.uploadedAt === 'string'
+              ? doc.uploadedAt
+              : new Date().toISOString(),
+          source: 'closure',
+        })
+      );
+    } catch (err) {
+      console.error('Error fetching closure documents:', err);
+      return [];
+    }
   },
 
   // Delete document from storage and update incident

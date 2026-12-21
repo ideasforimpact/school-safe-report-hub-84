@@ -18,7 +18,8 @@ import {
 } from 'lucide-react';
 import { useIncidentAuditTrail } from '@/hooks/useIncidentAuditTrail';
 import { Skeleton } from '@/components/ui/skeleton';
-
+import {formatDate} from '@/lib/Dateformat';
+import { FormattedAuditEntry } from '@/services/incident/auditLogService';
 interface AuditTrailProps {
   incidentId?: string;
   maxHeight?: string;
@@ -37,19 +38,9 @@ const AuditTrail = ({ incidentId, maxHeight = "400px" }: AuditTrailProps) => {
   console.log('Hook state - error:', error);
   console.log('=== END AUDIT TRAIL COMPONENT DEBUG ===');
 
-  // Format date to readable format
-  const formatDate = (date: Date) => {
-    return new Date(date).toLocaleString('en-US', {
-      month: 'short',
-      day: 'numeric',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit'
-    });
-  };
 
   // Get icon based on activity type and action
-  const getActivityIcon = (activity: any) => {
+  const getActivityIcon = (activity: FormattedAuditEntry) => {
     if (activity.activity === 'create') {
       if (activity.type === 'comment') return <MessageSquare className="h-4 w-4" />;
       if (activity.type === 'action') return <FileText className="h-4 w-4" />;
@@ -63,7 +54,7 @@ const AuditTrail = ({ incidentId, maxHeight = "400px" }: AuditTrailProps) => {
   };
 
   // Get color based on activity type
-  const getActivityColor = (activity: any) => {
+  const getActivityColor = (activity: FormattedAuditEntry) => {
     switch (activity.type) {
       case 'incident':
         return activity.activity === 'create' 
@@ -165,7 +156,7 @@ const AuditTrail = ({ incidentId, maxHeight = "400px" }: AuditTrailProps) => {
   };
 
   // Render highlighted change based on parsed content
-  const renderHighlightedChange = (parsed: any) => {
+  const renderHighlightedChange = (parsed: ReturnType<typeof parseAndHighlightText>) => {
     if (!parsed) return null;
 
     switch (parsed.type) {
@@ -175,10 +166,17 @@ const AuditTrail = ({ incidentId, maxHeight = "400px" }: AuditTrailProps) => {
             {parsed.beforeReason && (
               <p className="text-sm text-gray-700">{parsed.beforeReason}</p>
             )}
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-sm font-medium text-gray-900">Reason:</span>
-              <Badge variant="outline" className="bg-blue-50 text-blue-700 border-blue-200 break-words max-w-full">
-                <span className="break-words whitespace-normal">{parsed.reason}</span>
+            <div className="flex items-start gap-2">
+              <span className="text-sm font-medium text-gray-900 shrink-0">Reason:</span>
+              <Badge
+                variant="outline"
+                  className="
+                    bg-blue-50
+                    text-blue-700
+                    border-blue-200
+                    break-words 
+                    max-w-full block whitespace-normal break-all px-3 py-2 rounded-lg">
+                    {parsed.reason}
               </Badge>
             </div>
           </div>

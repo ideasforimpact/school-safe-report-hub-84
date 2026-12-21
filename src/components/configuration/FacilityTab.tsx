@@ -23,6 +23,10 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Plus, Pencil, Trash2, Loader2, Search, X } from 'lucide-react';
 import { ConfigItem, CampusItem } from '@/contexts/types';
+import { incidentReferenceService, IncidentReferenceCheck } from '@/services/incident/incidentReferenceService';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
+import { useAuth } from '@/contexts/auth/useAuth';
+import { useLang } from '@/hooks/useLang';
 
 interface FacilityItem extends ConfigItem {
   campusId: string;
@@ -45,6 +49,7 @@ interface FacilityTabProps {
   updateFacility: (id: string, name: string, campusId: string) => void;
   deleteFacility: (id: string) => void;
   loading?: boolean;
+  canCreate?: boolean;
 }
 
 export const FacilityTab = ({ 
@@ -53,8 +58,11 @@ export const FacilityTab = ({
   addFacility, 
   updateFacility, 
   deleteFacility,
-  loading = false
+  loading = false,
+  canCreate = true,
 }: FacilityTabProps) => {
+  const { employeeData } = useAuth();
+  const { structure: s } = useLang();
   const [newFacility, setNewFacility] = useState('');
   const [selectedCampusId, setSelectedCampusId] = useState<string>('');
   const [editingFacility, setEditingFacility] = useState<FacilityItem | null>(null);
@@ -65,6 +73,39 @@ export const FacilityTab = ({
   const [filterCampusId, setFilterCampusId] = useState<string>('');
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 10;
+  const [facilityReferences, setFacilityReferences] = useState<Record<string, IncidentReferenceCheck>>({});
+
+  // Pre-load reference info so we can disable delete button for linked facilities
+  useEffect(() => {
+    const clientId = employeeData?.clientId || employeeData?.client_id;
+    if (!clientId || facilities.length === 0) {
+      setFacilityReferences({});
+      return;
+    }
+
+    let isCancelled = false;
+
+    const fetchReferences = async () => {
+      try {
+        const map = await incidentReferenceService.checkBatchReferences(
+          facilities.map((facility) => ({ type: 'facility' as const, id: facility.id })),
+          clientId
+        );
+
+        if (isCancelled) return;
+
+        setFacilityReferences(map);
+      } catch (error) {
+        console.error('Error preloading facility reference info:', error);
+      }
+    };
+
+    fetchReferences();
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [facilities, employeeData]);
 
   // Validation: allow any characters, max 50 length
   const isValidFacilityName = (name: string) => {
@@ -87,32 +128,33 @@ export const FacilityTab = ({
     const facilityName = newFacility.trim();
     
     if (!facilityName) {
-      toast.error("Facility name cannot be empty");
+      toast.error(`${s.facility} name cannot be empty`);
       return;
     }
     
     if (!isValidFacilityName(facilityName)) {
-      toast.error("Facility name can be up to 50 characters");
+      toast.error(`${s.facility} name can be up to 50 characters`);
       return;
     }
     
     if (!selectedCampusId) {
-      toast.error("Please select a campus for this facility");
+      toast.error(`Please select a ${s.campus.toLowerCase()} for this ${s.facility.toLowerCase()}`);
       return;
     }
     
     if (isDuplicateFacilityName(facilityName, selectedCampusId)) {
-      toast.error("A facility with this name already exists in the selected campus");
+      toast.error(`A ${s.facility.toLowerCase()} with this name already exists in the selected ${s.campus.toLowerCase()}`);
       return;
     }
     
     addFacility(facilityName, selectedCampusId);
     setNewFacility('');
     setSelectedCampusId('');
-    toast.success("Facility added successfully");
+    // toast.success("Facility added successfully");
   };
 
   const handleDeleteClick = (facility: FacilityItem) => {
+    if (!canCreate) return;
     setFacilityToDelete({
       id: facility.id,
       name: facility.name
@@ -126,7 +168,7 @@ export const FacilityTab = ({
         await deleteFacility(facilityToDelete.id);
         setDeleteDialogOpen(false);
         setFacilityToDelete(null);
-      } catch (error: any) {
+      } catch (error) {
         // Error handling is done in the hook, just close the dialog
         setDeleteDialogOpen(false);
         setFacilityToDelete(null);
@@ -135,6 +177,7 @@ export const FacilityTab = ({
   };
 
   const handleEditOpen = (facility: FacilityItem) => {
+    if (!canCreate) return;
     console.log("Opening edit dialog for facility:", facility);
     setEditingFacility({
       id: facility.id,
@@ -148,30 +191,30 @@ export const FacilityTab = ({
     const facilityName = updatedName.trim();
     
     if (!facilityName) {
-      toast.error("Facility name cannot be empty");
+      toast.error(`${s.facility} name cannot be empty`);
       return;
     }
     
     if (!isValidFacilityName(facilityName)) {
-      toast.error("Facility name can be up to 50 characters");
+      toast.error(`${s.facility} name can be up to 50 characters`);
       return;
     }
     
     if (editingFacility) {
       if (!editingFacility.campusId) {
-        toast.error("Please select a campus for this facility");
+        toast.error(`Please select a ${s.campus.toLowerCase()} for this ${s.facility.toLowerCase()}`);
         return;
       }
       
       if (isDuplicateFacilityName(facilityName, editingFacility.campusId, editingFacility.id)) {
-        toast.error("A facility with this name already exists in the selected campus");
+        toast.error(`A ${s.facility.toLowerCase()} with this name already exists in the selected ${s.campus.toLowerCase()}`);
         return;
       }
       
       console.log("Updating facility:", editingFacility.id, facilityName, editingFacility.campusId);
       updateFacility(editingFacility.id, facilityName, editingFacility.campusId);
       handleEditClose();
-      toast.success("Facility updated successfully");
+      // toast.success("Facility updated successfully");
     }
   };
 
@@ -203,7 +246,7 @@ export const FacilityTab = ({
     }
     
     if (filterCampusId) {
-      filtered = filtered.filter(facility => (facility as any).campusId === filterCampusId);
+      filtered = filtered.filter(facility => facility.campusId === filterCampusId);
     }
     
     return filtered;
@@ -232,20 +275,21 @@ export const FacilityTab = ({
   return (
     <Card>
       <CardHeader>
-        <CardTitle>School Facilities</CardTitle>
-        <CardDescription>Manage facilities for your institution</CardDescription>
+        <CardTitle>{s.facilityPlural}</CardTitle>
+        <CardDescription>Manage {s.facilityPlural.toLowerCase()} for your organisation</CardDescription>
       </CardHeader>
       <CardContent>
+        {canCreate && (
         <form onSubmit={handleFacilityAdd} className="flex gap-4 mb-6 flex-col sm:flex-row">
           <div className="flex-1">
-            <Label htmlFor="campus-select" className="mb-2 block">Campus</Label>
+            <Label htmlFor="campus-select" className="mb-2 block">{s.campus}</Label>
             <Select value={selectedCampusId} onValueChange={setSelectedCampusId}>
               <SelectTrigger id="campus-select" className="w-full">
-                <SelectValue placeholder="Select a Campus" />
+                <SelectValue placeholder={`Select a ${s.campus}`} />
               </SelectTrigger>
               <SelectContent>
                 {campuses.length === 0 ? (
-                  <SelectItem value="no-campuses" disabled>No campuses available</SelectItem>
+                  <SelectItem value="no-campuses" disabled>{`No ${s.campusPlural.toLowerCase()} available`}</SelectItem>
                 ) : (
                   campuses.map((campus) => (
                     <SelectItem key={campus.id} value={campus.id}>{campus.name}</SelectItem>
@@ -255,20 +299,20 @@ export const FacilityTab = ({
             </Select>
           </div>
           <div className="flex-1">
-            <Label htmlFor="facility-input" className="mb-2 block">Facility Name</Label>
+            <Label htmlFor="facility-input" className="mb-2 block">{s.facility} Name</Label>
             <Input
               id="facility-input"
-              placeholder="New facility name (e.g., Laboratory)"
+              placeholder={`New ${s.facility.toLowerCase()} name`}
               value={newFacility}
               onChange={(e) => setNewFacility(e.target.value)}
               maxLength={50}
               className={newFacility && !isValidFacilityName(newFacility) ? 'border-red-500' : ''}
             />
             {newFacility && !isValidFacilityName(newFacility) && (
-              <p className="text-xs text-red-500 mt-1">Facility name can only contain letters, numbers, and spaces (max 20 characters)</p>
+              <p className="text-xs text-red-500 mt-1">{s.facility} name can only contain letters, numbers, and spaces (max 20 characters)</p>
             )}
             {newFacility && selectedCampusId && isDuplicateFacilityName(newFacility, selectedCampusId) && (
-              <p className="text-xs text-red-500 mt-1">A facility with this name already exists in the selected campus</p>
+              <p className="text-xs text-red-500 mt-1">A {s.facility.toLowerCase()} with this name already exists in the selected {s.campus.toLowerCase()}</p>
             )}
           </div>
           <div className="self-end">
@@ -283,19 +327,20 @@ export const FacilityTab = ({
                 </>
               ) : (
                 <>
-                  <Plus className="mr-2 h-4 w-4" /> Add Facility
+                  <Plus className="mr-2 h-4 w-4" /> Add {s.facility}
                 </>
               )}
             </Button>
           </div>
         </form>
+        )}
 
         {/* Filter Section */}
         <div className="flex gap-4 mb-4">
           <div className="relative flex-1">
             <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground" />
             <Input
-              placeholder="Search facilities..."
+              placeholder={`Search ${s.facilityPlural.toLowerCase()}...`}
               value={searchFilter}
               onChange={(e) => setSearchFilter(e.target.value)}
               className="pl-10 pr-10"
@@ -311,12 +356,15 @@ export const FacilityTab = ({
             )}
           </div>
           <div className="w-48">
-            <Select value={filterCampusId} onValueChange={setFilterCampusId}>
+            <Select
+              value={filterCampusId || 'all'}
+              onValueChange={(value) => setFilterCampusId(value === 'all' ? '' : value)}
+            >
               <SelectTrigger>
-                <SelectValue placeholder="Filter by campus" />
+                <SelectValue placeholder={`Filter by ${s.campus.toLowerCase()}`} />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="">All campuses</SelectItem>
+                <SelectItem value="all">{`All ${s.campusPlural.toLowerCase()}`}</SelectItem>
                 {campuses.map((campus) => (
                   <SelectItem key={campus.id} value={campus.id}>
                     {campus.name}
@@ -343,37 +391,38 @@ export const FacilityTab = ({
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead>Facility Name</TableHead>
-              <TableHead>Campus</TableHead>
-              <TableHead className="w-[100px]">Actions</TableHead>
+              <TableHead>{s.campus}</TableHead>
+              <TableHead>{s.facility} Name</TableHead>
+              {canCreate && <TableHead className="w-[100px]">Actions</TableHead>}
             </TableRow>
           </TableHeader>
           <TableBody>
             {loading ? (
               <TableRow>
-                <TableCell colSpan={3} className="text-center py-4">
+                <TableCell colSpan={canCreate ? 3 : 2} className="text-center py-4">
                   <div className="flex items-center justify-center">
                     <Loader2 className="h-6 w-6 animate-spin mr-2" />
-                    <span>Loading facilities...</span>
+                    <span>Loading {s.facilityPlural.toLowerCase()}...</span>
                   </div>
                 </TableCell>
               </TableRow>
             ) : filteredFacilities.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={3} className="text-center py-4 text-muted-foreground">
+                <TableCell colSpan={canCreate ? 3 : 2} className="text-center py-4 text-muted-foreground">
                   {facilities.length === 0 
-                    ? "No facilities available. Add your first facility above."
-                    : "No facilities match your search criteria."
+                    ? `No ${s.facilityPlural.toLowerCase()} available. Add your first ${s.facility.toLowerCase()} above.`
+                    : `No ${s.facilityPlural.toLowerCase()} match your search criteria.`
                   }
                 </TableCell>
               </TableRow>
             ) : (
               paginatedFacilities.map((facility: FacilityItem) => (
                 <TableRow key={facility.id}>
-                  <TableCell>{facility.name}</TableCell>
                   <TableCell>
                     {getCampusName(facility.campusId)}
                   </TableCell>
+                  <TableCell>{facility.name}</TableCell>
+                  {canCreate && (
                   <TableCell>
                     <div className="flex gap-2">
                       <Button 
@@ -385,16 +434,62 @@ export const FacilityTab = ({
                         <Pencil className="h-4 w-4" />
                       </Button>
                       
-                      <Button 
-                        variant="ghost" 
-                        size="icon" 
-                        onClick={() => handleDeleteClick(facility)}
-                        disabled={loading}
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
+                      {(() => {
+                        const refInfo = facilityReferences[facility.id];
+                        const isLinked = refInfo?.hasReferences || false;
+                        const message = refInfo?.message || '';
+
+                        if (isLinked) {
+                          return (
+                            <TooltipProvider>
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <span className="inline-flex">
+                                    <Button 
+                                      variant="ghost" 
+                                      size="icon"
+                                      disabled={true}
+                                      aria-disabled="true"
+                                      onClick={(e) => {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                      }}
+                                      className="text-red-400 hover:text-red-400 hover:bg-transparent cursor-not-allowed opacity-60"
+                                    >
+                                      <Trash2 className="h-4 w-4" />
+                                    </Button>
+                                  </span>
+                                </TooltipTrigger>
+                                <TooltipContent 
+                                  side="left" 
+                                  align="center" 
+                                  sideOffset={8} 
+                                  className="max-w-xs whitespace-normal text-left"
+                                >
+                                  <p className="text-xs leading-snug text-left">
+                                    {message}
+                                  </p>
+                                </TooltipContent>
+                              </Tooltip>
+                            </TooltipProvider>
+                          );
+                        }
+
+                        return (
+                          <Button 
+                            variant="ghost" 
+                            size="icon" 
+                            onClick={() => handleDeleteClick(facility)}
+                            disabled={loading}
+                            className="text-red-600 hover:text-red-700 hover:bg-red-50"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                        );
+                      })()}
                     </div>
                   </TableCell>
+                  )}
                 </TableRow>
               ))
             )}
@@ -455,7 +550,7 @@ export const FacilityTab = ({
         )}
 
         {/* Delete Confirmation Dialog */}
-        <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
+        <AlertDialog open={deleteDialogOpen && canCreate} onOpenChange={setDeleteDialogOpen}>
           <AlertDialogContent>
             <AlertDialogHeader>
               <AlertDialogTitle>Delete Facility</AlertDialogTitle>
@@ -483,13 +578,13 @@ export const FacilityTab = ({
         </AlertDialog>
 
         {/* Edit Dialog */}
-        {editingFacility && (
+        {editingFacility && canCreate && (
           <EditDialog
-            title="Edit Facility"
+            title={`Edit ${s.facility}`}
             description="Update the facility details below"
-            fieldLabel="Facility name"
+            fieldLabel={`${s.facility} name`}
             value={editingFacility.name}
-            open={isEditDialogOpen}
+            open={isEditDialogOpen && canCreate}
             onOpenChange={setIsEditDialogOpen}
             onChange={(value) => {
               setEditingFacility(prev => prev ? { ...prev, name: value } : null);
@@ -498,7 +593,7 @@ export const FacilityTab = ({
             onClose={handleEditClose}
             maxLength={20}
             validationFunction={isValidFacilityName}
-            validationMessage="Facility name can only contain letters, numbers, and spaces (max 20 characters)"
+            validationMessage={`${s.facility} name can only contain letters, numbers, and spaces (max 20 characters)`}
             isRequired={true}
             extraFields={[
               {

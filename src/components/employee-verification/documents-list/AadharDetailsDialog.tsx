@@ -12,7 +12,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Separator } from '@/components/ui/separator';
-import { Textarea } from '@/components/ui/textarea';
+import { TextareaWithVoice } from '@/components/ui/textarea-with-voice';
 import { Label } from '@/components/ui/label';
 import { FileText, User, Calendar, CheckCircle, Loader2, X } from 'lucide-react';
 import { format } from 'date-fns';
@@ -137,13 +137,13 @@ const AadharDetailsDialog: React.FC<AadharDetailsDialogProps> = ({
   }
 
   // Determine if this is a DigiLocker response or old format response
-  const isDigiLockerResponse = (response: any): response is DigiLockerResponse => {
-    return response.data?.aadhaar_xml_data !== undefined;
+  const isDigiLockerResponse = (response: AadharResponse | DigiLockerResponse): response is DigiLockerResponse => {
+    return (response as DigiLockerResponse).data?.aadhaar_xml_data !== undefined;
   };
 
-  const response = aadharDetails.response as any;
-  let data: any;
-  let address: any = {};
+  const response = aadharDetails.response;
+  let data: Record<string, unknown>;
+  let address: Record<string, string | undefined> = {};
   let formattedAddress = '';
 
   // Many providers nest the payload as response.data.data; normalize once here
@@ -428,7 +428,7 @@ const AadharDetailsDialog: React.FC<AadharDetailsDialogProps> = ({
               <Label htmlFor="rejectReason" className="text-sm font-medium">
                 Reason for reject <span className="text-red-500">*</span>
               </Label>
-              <Textarea
+              <TextareaWithVoice
                 id="rejectReason"
                 value={rejectReason}
                 onChange={(e) => setRejectReason(e.target.value)}

@@ -2,7 +2,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
-import { Loader, ArrowLeft } from 'lucide-react';
+import { ArrowLeft } from 'lucide-react';
 import TemplateBasicInfo from './TemplateBasicInfo';
 import QuestionsSection from './QuestionsSection';
 import FormError from './FormError';
@@ -12,6 +12,8 @@ import { toast } from 'sonner';
 import { AssessmentQuestion, QuestionFile } from '@/types/assessment';
 import { templateService } from '@/services/assessment/templateService';
 import { FileItem } from '@/types/fileTypes';
+import Loader from "@/components/common/Loader";
+import { ASSESSMENT_TITLE } from '@/components/constants';
 
 interface CreateTemplateFormProps {
   templateId?: string;
@@ -25,19 +27,20 @@ const CreateTemplateForm: React.FC<CreateTemplateFormProps> = ({
   isEditMode = false 
 }) => {
   const navigate = useNavigate();
-  const { createTemplate, updateTemplate, getTemplateById, refreshTemplates } = useAssessment();
+  const { templates, createTemplate, updateTemplate, getTemplateById, refreshTemplates } = useAssessment();
   const { user, employeeData } = useAuth();
+  const clientTypeId = employeeData?.clientType?.id ?? user?.clientType?.id;
   
   // Form state
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
-  const [type, setType] = useState('Safety');
+  const [type, setType] = useState('');
   const [isActive, setIsActive] = useState(true);
   const [questions, setQuestions] = useState<AssessmentQuestion[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [loading, setLoading] = useState(false);
-  
+  const typeRef = React.useRef<HTMLButtonElement | null>(null);
   // Pending files state - maps question IDs to their pending files
   const [pendingFiles, setPendingFiles] = useState<Record<string, Array<{
     id: string;
@@ -49,29 +52,95 @@ const CreateTemplateForm: React.FC<CreateTemplateFormProps> = ({
   }>>>({});
 
   // Load existing template data if in edit mode
+ const template = getTemplateById(templateId);
+
   useEffect(() => {
-    if (isEditMode && templateId) {
+    if (!isEditMode || !templateId) return;
+    if (!template) return; 
+
+    let isMounted = true;
+
+    const initializeEditForm = async () => {
       setLoading(true);
-      const template = getTemplateById(templateId);
-      if (template) {
-        setTitle(template.title);
-        setDescription(template.description);
-        setType(template.type);
-        setIsActive(template.isActive);
-        setQuestions(template.questions);
+      setTitle(template.title);
+      setDescription(template.description);
+      setIsActive(template.isActive);
+
+      if (template.category_id) {
+        try {
+          const name = await templateService.getTemplateCategoryName(template.category_id);
+          if (name && isMounted) {
+            setType(name.trim());
+          } else if (isMounted) {
+            const fallback = (template.type || '').trim();
+            setType(fallback.toLowerCase() !== 'unknown' ? fallback : '');
+          }
+        } catch {
+          if (isMounted) {
+            const fallback = (template.type || '').trim();
+            setType(fallback.toLowerCase() !== 'unknown' ? fallback : '');
+          }
+        }
       } else {
-        setFormError('Template not found');
-        toast.error('Template not found');
+        const fallback = (template.type || '').trim();
+        setType(fallback.toLowerCase() !== 'unknown' ? fallback : '');
       }
-      setLoading(false);
+
+      const questionsWithIds = template.questions.map((q, index) => ({
+        ...q,
+        correctAnswer: q.correctAnswer ?? 'yes',
+        id:
+          q.id ||
+          `temp_${Date.now()}_${index}_${Math.random()
+            .toString(36)
+            .substring(2, 9)}`
+      }));
+
+      if (isMounted) {
+        setQuestions(questionsWithIds);
+        setLoading(false);
+      }
+    };
+
+    initializeEditForm();
+
+    return () => {
+      isMounted = false;
+    };
+  }, [template, isEditMode, templateId]);
+
+  // Ensure all questions always have IDs (only run once on mount or when questions change significantly)
+  useEffect(() => {
+    const questionsNeedingIds = questions.filter(q => !q.id);
+    if (questionsNeedingIds.length > 0) {
+      console.log(`[CreateTemplateForm] Found ${questionsNeedingIds.length} questions without IDs, assigning them now`);
+      const updatedQuestions = questions.map((q, index) => {
+        if (!q.id) {
+          const newId = `temp_${Date.now()}_${index}_${Math.random().toString(36).substring(2, 9)}`;
+          console.log(`[CreateTemplateForm] Assigning ID ${newId} to question at index ${index}`);
+          return {
+            ...q,
+            id: newId
+          };
+        }
+        return q;
+      });
+      // Only update if we actually changed something
+      if (updatedQuestions.some((q, i) => q.id !== questions[i]?.id)) {
+        setQuestions(updatedQuestions);
+      }
     }
-  }, [isEditMode, templateId, getTemplateById]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [questions.length]); // Only depend on length to avoid infinite loops
 
   // Question management
   const handleAddQuestion = () => {
+    // Generate a unique ID using timestamp and random string to avoid collisions
+    const uniqueId = `temp_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
     const newQuestion: AssessmentQuestion = {
-      id: `temp_${Date.now()}`,
+      id: uniqueId,
       text: '',
+      correctAnswer: 'yes',
       allowComments: false,
       allowAttachments: false,
       required: true
@@ -97,9 +166,28 @@ const CreateTemplateForm: React.FC<CreateTemplateFormProps> = ({
     }
     
     // Validate template title format (no special characters allowed)
-    const isValidTemplateTitle = /^[a-zA-Z0-9\s]{1,25}$/.test(title.trim());
+    const trimmedTitle = title.trim();
+    if (trimmedTitle.length > ASSESSMENT_TITLE) {
+      setFormError(`Template title cannot exceed ${ASSESSMENT_TITLE} characters`);
+      return false;
+    }
+    const isValidTemplateTitle = new RegExp(`^[a-zA-Z0-9\\s]{1,${ASSESSMENT_TITLE}}$`).test(trimmedTitle);
     if (!isValidTemplateTitle) {
       setFormError('Template title can only contain letters, numbers, and spaces');
+      return false;
+    }
+
+    const isDuplicateTitle = templates.some(
+      t => t.id !== templateId && t.title.trim().toLowerCase() === trimmedTitle.toLowerCase()
+    );
+    if (isDuplicateTitle) {
+      setFormError('A template with this name already exists');
+      return false;
+    }
+
+    if (!type) {
+      setFormError('Assessment type is required');
+      typeRef.current?.focus();
       return false;
     }
     
@@ -111,6 +199,10 @@ const CreateTemplateForm: React.FC<CreateTemplateFormProps> = ({
     for (let i = 0; i < questions.length; i++) {
       if (!questions[i].text.trim()) {
         setFormError(`Question ${i + 1} text is required`);
+        return false;
+      }
+      if (questions[i].correctAnswer === undefined) {
+        setFormError(`Please select the correct answer for question ${i + 1}`);
         return false;
       }
     }
@@ -139,7 +231,7 @@ const CreateTemplateForm: React.FC<CreateTemplateFormProps> = ({
       if (pendingFilesForQuestion.length > 0) {
         // If there are pending files, completely replace existing files with pending files
         // Convert pending files to QuestionFile format
-        const questionFiles: any[] = pendingFilesForQuestion.map(file => ({
+        const questionFiles: (QuestionFile & { file?: File })[] = pendingFilesForQuestion.map(file => ({
           id: file.id,
           name: file.name,
           size: file.size,
@@ -216,7 +308,8 @@ const CreateTemplateForm: React.FC<CreateTemplateFormProps> = ({
           questions: questionsWithFiles,
           clientId: employeeData.clientId,
           employeeId: employeeData.id,
-          templateId: templateId
+          templateId: templateId,
+          clientTypeId
         });
         
         console.log('Template updated successfully:', result.templateId);
@@ -246,7 +339,8 @@ const CreateTemplateForm: React.FC<CreateTemplateFormProps> = ({
           isActive,
           questions: questionsWithFiles,
           clientId: employeeData.clientId,
-          employeeId: employeeData.id
+          employeeId: employeeData.id,
+          clientTypeId
         });
         
         console.log('Template created successfully:', result.templateId);
@@ -270,9 +364,9 @@ const CreateTemplateForm: React.FC<CreateTemplateFormProps> = ({
       } else {
         navigate('/assessments/templates');
       }
-    } catch (error: any) {
+    } catch (error) {
       console.error('Error saving template:', error);
-      const errorMessage = error.message || (isEditMode ? 'Failed to update template. Please try again.' : 'Failed to create template. Please try again.');
+      const errorMessage = error instanceof Error ? error.message : (isEditMode ? 'Failed to update template. Please try again.' : 'Failed to create template. Please try again.');
       setFormError(errorMessage);
       // Don't show toast error - let the form error handle it
     } finally {
@@ -290,11 +384,8 @@ const CreateTemplateForm: React.FC<CreateTemplateFormProps> = ({
 
   if (loading) {
     return (
-      <div className="max-w-4xl mx-auto py-6">
-        <div className="flex items-center justify-center p-8">
-          <Loader className="h-8 w-8 animate-spin" />
-          <span className="ml-2">Loading template...</span>
-        </div>
+      <div className="max-w-4xl mx-auto py-6">        
+        <Loader text="Loading templates..." />        
       </div>
     );
   }
@@ -335,6 +426,7 @@ const CreateTemplateForm: React.FC<CreateTemplateFormProps> = ({
           setType={setType}
           isActive={isActive}
           setIsActive={setIsActive}
+          typeRef={typeRef}
         />
         
         <QuestionsSection

@@ -2,37 +2,7 @@ import {
   LayoutDashboard, 
   AlertTriangle,
   Users,
-  ClipboardCheck,
-  FileText,
-  BarChart,
-  Settings,
-  Building2,
-  MessageSquare,
-  Car,
-  FileCheck
-} from 'lucide-react';
-import { supabase } from '@/integrations/supabase/client';
-
-// Define module type to match modules table schema
-export interface Module {
-  id: string;
-  name: string;
-  icon: string; 
-  level: string;
-  order?: number; // Added order field
-  created_at?: string;
-  updated_at?: string;
-  key?: string; // Module key for permission mapping
-  active?: boolean;
-  description?: string;
-  access_level?: any; // Added to support access levels from client_modules
-}
-
-// Map string icon names to Lucide components
-const iconMap: Record<string, any> = {
-  LayoutDashboard,
-  AlertTriangle,
-  Users,
+  Heart,
   ClipboardCheck,
   FileText,
   BarChart,
@@ -41,8 +11,100 @@ const iconMap: Record<string, any> = {
   MessageSquare,
   Car,
   FileCheck,
+  ShieldCheck,
+  DoorOpen,
+  LogIn,
+  MessageSquareWarning,
+  BookOpen,
+  Box,
+  Plug,
+  Download,
+  ClipboardList,
+  type LucideIcon,
+} from 'lucide-react';
+import { supabase } from '@/integrations/supabase/client';
+import type { Json } from '@/integrations/supabase/types';
+import type { User, EmployeeData } from '@/contexts/auth/types';
+
+// Define module type to match modules table schema
+export interface Module {
+  id: string;
+  name: string;
+  icon: string;
+  level: string;
+  order?: number; // Added order field
+  created_at?: string;
+  updated_at?: string;
+  key?: string; // Module key for permission mapping
+  active?: boolean;
+  description?: string;
+  access_level?: Json; // Added to support access levels from client_modules
+}
+
+// Map string icon names to Lucide components
+const iconMap: Record<string, LucideIcon> = {
+  LayoutDashboard,
+  AlertTriangle,
+  Users,
+  Heart,
+  ClipboardCheck,
+  FileText,
+  BarChart,
+  Settings,
+  Building2,
+  MessageSquare,
+  Car,
+  FileCheck,
+  ShieldCheck,
+  DoorOpen,
+  LogIn,
+  MessageSquareWarning,
+  BookOpen,
+  Box,
+  Plug,
+  Download,
+  ClipboardList,
+  Integration: Plug, // Alias for backward compatibility
 };
 
+export const isBackofficeModuleVisible = (module: Pick<Module, 'name' | 'level'>) => {
+  // Client-level modules are always visible here.
+  if (module.level !== 'backoffice') return true;
+
+  // Backoffice modules should be visible by default unless explicitly hidden.
+  // Keep this as an allow-by-default guard to avoid empty sidebar regressions.
+  const hiddenBackofficeModules = new Set<string>([]);
+  return !hiddenBackofficeModules.has(module.name.toLowerCase());
+};
+
+// const sortModulesByOrder = (modules: Module[]) => {
+//   return [...modules].sort((a, b) => {
+//     if (a.order === null || a.order === undefined) return 1;
+//     if (b.order === null || b.order === undefined) return -1;
+//     return a.order - b.order;
+//   });
+// };
+
+// Modules excluded from the post-login landing-page calculation.
+// They may still appear in the sidebar (handled separately by isBackofficeModuleVisible),
+// but we don't want the user to land on a generic Dashboard route after sign-in —
+// the first actionable module (e.g. Clients) is a better default.
+const BACKOFFICE_DEFAULT_PATH_SKIP = new Set<string>(['dashboard']);
+
+export const getBackofficeDefaultPath = (modules: Module[]) => {
+  const firstVisibleModule = modules.find(
+    (module) =>
+      isBackofficeModuleVisible(module) &&
+      !BACKOFFICE_DEFAULT_PATH_SKIP.has(module.name.toLowerCase())
+  );
+
+  if (!firstVisibleModule) {
+    return '/backoffice/clients';
+  }
+
+  const slug = firstVisibleModule.name.toLowerCase().replace(/\s+/g, '-');
+  return `/backoffice/${slug}`;
+};
 // Function to fetch modules from backend based on role type with caching
 let cachedBackofficeModules: Module[] | null = null;
 let cachedClientModules: Module[] | null = null;
@@ -53,7 +115,7 @@ export const clearModuleCache = () => {
   cachedClientModules = null;
 };
 
-export const fetchModules = async (isBackoffice: boolean, user?: any, employeeData?: any): Promise<Module[]> => {
+export const fetchModules = async (isBackoffice: boolean, user?: User | null, employeeData?: EmployeeData | null): Promise<Module[]> => {
   try {
     // For backoffice, clear cache to ensure fresh data
     if (isBackoffice) {
@@ -169,18 +231,17 @@ export const fetchModules = async (isBackoffice: boolean, user?: any, employeeDa
 };
 
 // Convert database modules to sidebar items
-export const convertModulesToSidebarItems = (modules: Module[], permissions: any, basePath: string = '') => {
+export const convertModulesToSidebarItems = (modules: Module[], permissions: Record<string, unknown>, basePath: string = '') => {
   const items = [];
   
   // Sort modules by order field (nulls last)
-  const sortedModules = [...modules].sort((a, b) => {
-    if (a.order === null || a.order === undefined) return 1;
-    if (b.order === null || b.order === undefined) return -1;
-    return a.order - b.order;
-  });
+  // const sortedModules = sortModulesByOrder(modules);
   
   // Process sorted modules
-  sortedModules.forEach(module => {
+  modules.forEach(module => {
+    if (!isBackofficeModuleVisible(module)) {
+      return;
+    }
     // Get the icon component from our mapping, or default to LayoutDashboard
     const IconComponent = iconMap[module.icon || 'LayoutDashboard'] || LayoutDashboard;
     
@@ -188,7 +249,7 @@ export const convertModulesToSidebarItems = (modules: Module[], permissions: any
     const path = `${basePath}/${module.name.toLowerCase().replace(/\s+/g, '-')}`;
     
     // All modules are allowed now - we filter at the database/API level
-    let allowed = true;
+    const allowed = true;
     
     items.push({
       icon: IconComponent,
@@ -250,7 +311,7 @@ export const getSaasOwnerItems = () => [
 ];
 
 // Client Admin and User Menu Items
-export const getClientItems = (permissions: any) => [
+export const getClientItems = (permissions: Record<string, unknown>) => [
   {
     icon: LayoutDashboard,
     label: 'Dashboard',
@@ -300,7 +361,7 @@ export const getClientItems = (permissions: any) => [
     allowed: true,
   },
   {
-    icon: FileText,
+    icon: MessageSquareWarning,
     label: 'Forms',
     path: '/forms',
     allowed: true,

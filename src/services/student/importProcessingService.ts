@@ -1,15 +1,18 @@
 import { toast } from 'sonner';
-import { Student } from '@/types/student';
 import { RawStudentData, ImportResult } from './types/importTypes';
 import { supabase } from '@/integrations/supabase/client';
 import { checkBulkStudentIdDuplicates } from './studentValidationService';
+import type { Database } from '@/integrations/supabase/types';
+
+type StudentInsert = Database['public']['Tables']['students']['Insert'];
+type StudentUpdateRow = StudentInsert & { id: string };
 
 /**
  * Process the raw student data from Excel/CSV and add valid students to the system
  * Handles both new student insertion and existing student updates
  * Now includes client-specific duplicate checking
  */
-export const processStudentData = async (rawData: RawStudentData[], clientId?: string): Promise<ImportResult> => {
+export const processStudentData = async (rawData: RawStudentData[], clientId?: string, clientTypeId?: string): Promise<ImportResult> => {
   const result: ImportResult = {
     addedStudents: [],
     successCount: 0,
@@ -29,7 +32,7 @@ export const processStudentData = async (rawData: RawStudentData[], clientId?: s
   try {
     // Pre-validate for duplicates with client-specific checking
     const studentIds = rawData.map(row => String(row.studentId).trim());
-    const { duplicates, errors: duplicateErrors } = await checkBulkStudentIdDuplicates(studentIds, clientId);
+    const { duplicates, errors: duplicateErrors } = await checkBulkStudentIdDuplicates(studentIds, clientId, clientTypeId);
     
     if (duplicateErrors.length > 0) {
       result.errors.push(...duplicateErrors);
@@ -63,28 +66,36 @@ export const processStudentData = async (rawData: RawStudentData[], clientId?: s
     console.log(`Processing ${validData.length} valid students after duplicate filtering`);
 
     // Fetch existing students for update detection (should be none after duplicate check, but keeping for safety)
-    const { data: existingStudents, error: fetchError } = await supabase
-      .from('students')
-      .select('id, student_id')
-      .eq('client_id', clientId)
-      .in('student_id', validData.map(row => String(row.studentId).trim()));
-      
+    const { data: existingStudentsData, error: fetchError } = await supabase.functions.invoke(
+      'student-management',
+      {
+        method: 'POST',
+        headers: { path: 'bulk-get-existing', 'client-id': clientId },
+        body: {
+          studentIds: validData.map(row => String(row.studentId).trim()),
+          client_id: clientId,
+          client_type_id: clientTypeId || null
+        }
+      }
+    );
+
     if (fetchError) {
       console.error('Error fetching existing students:', fetchError);
       throw new Error(`Database error: ${fetchError.message}`);
     }
-    
+
     // Create maps for fast lookups
     const existingStudentsMap = new Map();
+    const existingStudents = existingStudentsData?.students;
     if (existingStudents) {
-      existingStudents.forEach(student => {
+      existingStudents.forEach((student: { id: string; student_id: string }) => {
         existingStudentsMap.set(student.student_id.toLowerCase(), student.id);
       });
     }
     
     // Prepare arrays for bulk operations
-    const studentsToCreate: any[] = [];
-    const studentsToUpdate: any[] = [];
+    const studentsToCreate: StudentInsert[] = [];
+    const studentsToUpdate: StudentUpdateRow[] = [];
     const rowErrors: string[] = [];
     
     // Process each valid row
@@ -138,22 +149,36 @@ export const processStudentData = async (rawData: RawStudentData[], clientId?: s
     
     // Execute bulk create operation if needed
     if (studentsToCreate.length > 0) {
-      const { data: createdData, error: createError } = await supabase
-        .from('students')
-        .insert(studentsToCreate)
-        .select();
-        
-      if (createError) {
-        console.error('Error creating students in bulk:', createError);
-        throw new Error(`Failed to add students: ${createError.message}`);
+      const { data, error } = await supabase.functions.invoke(
+        'student-management',
+        {
+          method: 'POST',
+          headers: { path: 'bulk-create', 'client-id': clientId },
+          body: {
+            students: studentsToCreate,
+            client_id: clientId,
+            client_type_id: clientTypeId || null
+          }
+        }
+      );
+
+      if (error) {
+        console.error('Error creating students in bulk:', error);
+        throw new Error(`Failed to create students: ${error.message}`);
       }
-      
-      if (createdData) {
-        result.addedStudents = result.addedStudents.concat(
-          createdData.map(transformStudentData)
-        );
-        result.successCount = createdData.length;
-        console.log(`Successfully added ${createdData.length} new students`);
+
+      // data.count reflects how many rows actually got inserted - some rows can be
+      // skipped (invalid campus/grade/section) without failing the whole batch, so
+      // never assume studentsToCreate.length actually made it into the database.
+      result.successCount += data?.count ?? 0;
+
+      if (data?.students) {
+        result.addedStudents = result.addedStudents.concat(data.students);
+      }
+
+      if (data?.errors?.length) {
+        result.errors.push(...data.errors);
+        result.errorCount += data.errors.length;
       }
     }
     
@@ -164,7 +189,8 @@ export const processStudentData = async (rawData: RawStudentData[], clientId?: s
         headers: { path: 'bulk-update', 'client-id': clientId },
         body: {
           students: studentsToUpdate,
-          client_id: clientId
+          client_id: clientId,
+          client_type_id: clientTypeId || null
         }
       });
         
@@ -195,18 +221,7 @@ export const processStudentData = async (rawData: RawStudentData[], clientId?: s
 /**
  * Transform database student data to match frontend Student type
  */
-const transformStudentData = (dbStudent: any): Student => {
-  return {
-    id: dbStudent.id,
-    studentId: dbStudent.student_id,
-    name: dbStudent.name,
-    grade: dbStudent.grade,
-    section: dbStudent.section,
-    campus: dbStudent.campus,
-    createdAt: dbStudent.created_at,
-    updatedAt: dbStudent.updated_at
-  };
-};
+
 
 /**
  * Display appropriate toast notifications for import results

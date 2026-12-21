@@ -53,7 +53,7 @@ const DragDropFileUpload: React.FC<DragDropFileUploadProps> = ({
     }
   };
 
-  const processFiles = useCallback(async (selectedFiles: FileList) => {
+  const processFiles = useCallback(async (selectedFiles: File[]) => {
     if (files.length + selectedFiles.length > maxFiles) {
       toast.error(`You can upload a maximum of ${maxFiles} files.`);
       return;
@@ -121,7 +121,7 @@ const DragDropFileUpload: React.FC<DragDropFileUploadProps> = ({
     }
 
     setIsUploading(false);
-  }, [files, maxFiles, onFilesChange]);
+  }, [files, maxFiles, onFilesChange, excludeFiles]);
 
   const handleDragOver = useCallback((e: React.DragEvent) => {
     e.preventDefault();
@@ -139,14 +139,14 @@ const DragDropFileUpload: React.FC<DragDropFileUploadProps> = ({
     
     const droppedFiles = e.dataTransfer.files;
     if (droppedFiles.length > 0) {
-      processFiles(droppedFiles);
+      processFiles(Array.from(droppedFiles));
     }
   }, [processFiles]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const selectedFiles = e.target.files;
     if (selectedFiles && selectedFiles.length > 0) {
-      processFiles(selectedFiles);
+      processFiles(Array.from(selectedFiles));
     }
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
@@ -247,9 +247,14 @@ const DragDropFileUpload: React.FC<DragDropFileUploadProps> = ({
                   <div className="flex items-center gap-1">
                     {file.type.startsWith('image/') && (
                       <Button
+                        type="button"
                         variant="ghost"
                         size="sm"
-                        onClick={() => openPreview(file)}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          openPreview(file);
+                        }}
                         className="h-8 w-8 p-0"
                       >
                         <Eye className="h-4 w-4" />
@@ -257,6 +262,7 @@ const DragDropFileUpload: React.FC<DragDropFileUploadProps> = ({
                     )}
                     
                     <Button
+                      type="button" 
                       variant="ghost"
                       size="sm"
                       onClick={() => removeFile(file.id)}

@@ -2,6 +2,7 @@
 import { serve } from "https://deno.land/std@0.177.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.20.0";
 import { getSupabaseUrl, getSupabaseServiceRoleKey } from '../_shared/env.ts';
+import { validateIPWhitelist } from '../_shared/safe-school/ipValidator.ts';
 
 // Define CORS headers
 const corsHeaders = {
@@ -9,8 +10,14 @@ const corsHeaders = {
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
 
+interface JWTPayload {
+  sub?: string;
+  role?: string;
+  [key: string]: unknown;
+}
+
 // Helper function to decode JWT payload
-function decodeJWTPayload(jwt: string): any | null {
+function decodeJWTPayload(jwt: string): JWTPayload | null {
   try {
     const parts = jwt.split('.');
     if (parts.length !== 3) return null;
@@ -32,39 +39,6 @@ serve(async (req) => {
   }
   
   try {
-    // Check token role from Authorization header and extract user info
-    const authHeader = req.headers.get('Authorization');
-    let tokenPayload: any | null = null;
-    let userId: string | null = null;
-    let isAuthenticated: boolean = false;
-    
-    if (authHeader) {
-      const token = authHeader.replace('Bearer ', '').trim();
-      tokenPayload = decodeJWTPayload(token);
-      
-      if (tokenPayload) {
-        userId = tokenPayload.sub || null;
-        isAuthenticated = tokenPayload.role === 'authenticated';
-        
-        if (tokenPayload.role === 'anon') {
-          console.warn('🚫 validate-employee: Anonymous token detected, returning 401', tokenPayload);
-          return new Response(
-            JSON.stringify({ 
-              valid: false,
-              isAuthenticated: false,
-              userId: userId,
-              message: 'Your session is not authenticated. Please login again.',
-              code: 'ANONYMOUS_TOKEN'
-            }),
-            { 
-              status: 401, 
-              headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
-            }
-          );
-        }
-      }
-    }
-    
     // Create Supabase admin client
     const supabaseAdmin = createClient(
       getSupabaseUrl(),
@@ -73,6 +47,69 @@ serve(async (req) => {
     
     // Parse request body
     const { employeeId, clientId } = await req.json();
+    
+    // Require a valid authenticated user JWT (anon / missing / expired client calls must re-login)
+    const authHeader = req.headers.get('Authorization');
+    if (!authHeader || !authHeader.replace('Bearer ', '').trim()) {
+      return new Response(
+        JSON.stringify({
+          valid: false,
+          isAuthenticated: false,
+          userId: null,
+          message: 'Your session is not authenticated. Please login again.',
+          code: 'MISSING_AUTH',
+        }),
+        { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
+      );
+    }
+
+    const token = authHeader.replace('Bearer ', '').trim();
+    const tokenPayload = decodeJWTPayload(token);
+    if (!tokenPayload) {
+      return new Response(
+        JSON.stringify({
+          valid: false,
+          isAuthenticated: false,
+          userId: null,
+          message: 'Your session is not authenticated. Please login again.',
+          code: 'INVALID_TOKEN',
+        }),
+        { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
+      );
+    }
+
+    const userId: string | null = tokenPayload.sub || null;
+    const isAuthenticated = tokenPayload.role === 'authenticated';
+
+    if (tokenPayload.role === 'anon') {
+      console.warn('🚫 validate-employee: Anonymous token detected, returning 401', tokenPayload);
+      return new Response(
+        JSON.stringify({
+          valid: false,
+          isAuthenticated: false,
+          userId,
+          message: 'Your session is not authenticated. Please login again.',
+          code: 'ANONYMOUS_TOKEN',
+        }),
+        { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
+      );
+    }
+
+    if (tokenPayload.role !== 'authenticated') {
+      console.warn('🚫 validate-employee: JWT role is not authenticated', {
+        role: tokenPayload.role,
+      });
+      return new Response(
+        JSON.stringify({
+          valid: false,
+          isAuthenticated: false,
+          userId,
+          message: 'Your session is not authenticated. Please login again.',
+          code: 'NOT_AUTHENTICATED_ROLE',
+        }),
+        { status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
+      );
+    }
     
     // Validate input
     if (!employeeId || !clientId) {
@@ -171,7 +208,33 @@ serve(async (req) => {
       );
     }
     
-    // If both client and employee are active, return success
+    // Validate IP whitelist - check if incoming request IP is allowed for this client
+    const url = new URL(req.url);
+    const ipValidation = await validateIPWhitelist(
+      supabaseAdmin,
+      req,
+      clientId,
+      url.pathname
+    );
+    
+    if (!ipValidation.allowed) {
+      console.log('IP not whitelisted for client:', clientId);
+      return new Response(
+        JSON.stringify({ 
+          valid: false,
+          isAuthenticated: isAuthenticated,
+          userId: userId,
+          message: 'Your IP address is not whitelisted for this client. Please contact your administrator to add your IP address to the whitelist.',
+          code: 'IP_NOT_WHITELISTED'
+        }),
+        { 
+          status: 403, 
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
+        }
+      );
+    }
+    
+    // If both client and employee are active, and IP is whitelisted, return success
     console.log('Employee validation successful');
     return new Response(
       JSON.stringify({ 

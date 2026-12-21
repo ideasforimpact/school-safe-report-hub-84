@@ -1,27 +1,69 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Textarea } from '@/components/ui/textarea';
+import { TextareaWithVoice } from '@/components/ui/textarea-with-voice';
 import { Switch } from '@/components/ui/switch';
 import { Badge } from '@/components/ui/badge';
 import { FormField, DEFAULT_GRIEVANCE_FIELDS } from '@/types/formTypes';
 import { toast } from 'sonner';
 import { Loader } from 'lucide-react';
 
+interface FormConfigData {
+  title: string;
+  description: string;
+  fields: FormField[];
+  excluded_fields: string[];
+  client_logo: null;
+}
+
+interface InitialFormData {
+  title?: string;
+  description?: string;
+  fields?: FormField[];
+  excluded_fields?: string[];
+}
+
 interface FormConfigurationProps {
-  onSave: (form: any) => void;
+  onSave: (form: FormConfigData) => void;
   onCancel: () => void;
-  initialForm?: any;
+  initialForm?: InitialFormData;
 }
 
 export const FormConfiguration: React.FC<FormConfigurationProps> = ({ onSave, onCancel, initialForm }) => {
+  // Determine excluded fields from initialForm if provided
+  const calculateExcludedFields = useMemo(() => {
+    if (!initialForm?.fields) {
+      return initialForm?.excluded_fields || [];
+    }
+    
+    // If form has fields, determine which default fields are excluded
+    // A field is excluded if it's in DEFAULT_GRIEVANCE_FIELDS but not in form.fields
+    const formFieldIds = new Set(initialForm.fields.map((f: FormField) => f.id));
+    const excluded = DEFAULT_GRIEVANCE_FIELDS
+      .filter(defaultField => !formFieldIds.has(defaultField.id))
+      .map(field => field.id);
+    
+    return excluded;
+  }, [initialForm]);
+
   const [formData, setFormData] = useState({
     title: initialForm?.title || 'Grievance Form',
     description: initialForm?.description || 'Submit your grievance or complaint',
-    excludedFields: initialForm?.excluded_fields || []
+    excludedFields: calculateExcludedFields
   });
+
+  // Update formData when initialForm changes
+  useEffect(() => {
+    if (initialForm) {
+      setFormData({
+        title: initialForm.title || 'Grievance Form',
+        description: initialForm.description || 'Submit your grievance or complaint',
+        excludedFields: calculateExcludedFields
+      });
+    }
+  }, [initialForm, calculateExcludedFields]);
   const [isSaving, setIsSaving] = useState(false);
 
   const handleFieldToggle = (fieldId: string) => {
@@ -101,7 +143,7 @@ export const FormConfiguration: React.FC<FormConfigurationProps> = ({ onSave, on
           </div>
           <div>
             <Label>Description</Label>
-            <Textarea
+            <TextareaWithVoice
               value={formData.description}
               onChange={(e) => setFormData({ ...formData, description: e.target.value })}
               placeholder="Enter form description"

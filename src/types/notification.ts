@@ -10,6 +10,7 @@ export type NotificationType =
   | 'incident_reminder_10_days'
   | 'employee_verified'
   | 'assessment_assigned'
+  | 'assessment_reassigned'
   | 'assessment_submitted'
   | 'assessment_completed'
   | 'assessment_rework_required'
@@ -42,7 +43,7 @@ export interface NotificationData {
   clientId: string;
   variables: Record<string, string | number | Date>;
   priority?: NotificationPriority;
-  metadata?: Record<string, any>;
+  metadata?: Record<string, string | number | boolean | null | undefined>;
 }
 
 export interface NotificationRule {
@@ -61,15 +62,21 @@ export interface NotificationLog {
   id: string;
   module: NotificationModule;
   type: NotificationType;
+  /** Tenant the notification belongs to. Populated from NotificationData.clientId on insert. */
+  clientId?: string;
   recipientId: string;
   recipientEmail: string;
   subject: string;
   body: string;
+  /**
+   * 'skipped' is retained for historical rows but is no longer written by the service —
+   * skips are now stamped on the source record (incidents.is_skipped / .skipped_notifications).
+   */
   status: 'pending' | 'sent' | 'failed' | 'skipped';
   errorMessage?: string;
   sentAt?: string;
   createdAt: string;
-  metadata?: Record<string, any>;
+  metadata?: Record<string, string | number | boolean | null | undefined>;
 }
 
 // Incident-specific notification data

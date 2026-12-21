@@ -11,7 +11,7 @@ import {
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
-import { Textarea } from '@/components/ui/textarea';
+import { TextareaWithVoice } from '@/components/ui/textarea-with-voice';
 import { Label } from '@/components/ui/label';
 import { format } from 'date-fns';
 import { FileText, User, Calendar, CreditCard, Fingerprint, CheckCircle, Loader2, X } from 'lucide-react';
@@ -20,10 +20,25 @@ import { useToast } from '@/hooks/use-toast';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/AuthContext';
 
+interface PanData {
+  pan_number?: string;
+  full_name?: string;
+  masked_aadhaar?: string;
+  gender?: string;
+  dob?: string;
+  aadhaar_linked?: boolean;
+  status?: string;
+  profile_image?: string;
+}
+
 interface PanDetailsDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  panDetails: any;
+  panDetails: {
+    data?: PanData;
+    profile_image?: string;
+    [key: string]: unknown;
+  };
   documentId?: string;
   onVerificationUpdate?: () => void;
   readOnly?: boolean;
@@ -69,7 +84,7 @@ const PanDetailsDialog: React.FC<PanDetailsDialogProps> = ({
   
   // Render profile image if provided by provider
   const profileImageSrc = (() => {
-    const value = (panDetails?.data as any)?.profile_image || (panDetails as any)?.profile_image;
+    const value = panDetails?.data?.profile_image || panDetails?.profile_image;
     if (!value || typeof value !== 'string') return undefined;
     if (value.startsWith('http') || value.startsWith('https') || value.startsWith('data:')) return value;
     return `data:image/jpeg;base64,${value}`;
@@ -274,7 +289,7 @@ const PanDetailsDialog: React.FC<PanDetailsDialogProps> = ({
               <Label htmlFor="rejectReason" className="text-sm font-medium">
                 Reason for reject <span className="text-red-500">*</span>
               </Label>
-              <Textarea
+              <TextareaWithVoice
                 id="rejectReason"
                 value={rejectReason}
                 onChange={(e) => setRejectReason(e.target.value)}

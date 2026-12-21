@@ -26,10 +26,42 @@ export interface UpdateVerificationHistoryRequest {
   documentId: string;
   clientId: string;
   employeeId: string;
-  verificationHistory: any[];
+  verificationHistory: unknown[];
+}
+
+export interface BackofficeManualVerifyRequest {
+  documentId: string;
+  clientId: string;
+  employeeId: string;
 }
 
 export const backofficeDocumentService = {
+  async verifyByBackoffice({ documentId, clientId, employeeId }: BackofficeManualVerifyRequest) {
+    try {
+      const { data, error } = await supabase.functions.invoke('backoffice-document-verification', {
+        body: {
+          documentId,
+          clientId,
+          employeeId,
+          action: 'backoffice_manual_verify'
+        }
+      });
+
+      if (error) {
+        throw new Error(error.message || 'Backoffice verification failed');
+      }
+
+      if (!data?.success) {
+        throw new Error(data?.error || 'Backoffice verification failed');
+      }
+
+      return data.document;
+    } catch (error) {
+      console.error('Error in verifyByBackoffice:', error);
+      throw error;
+    }
+  },
+
   // Complete a document by updating status to completed and document_status_id to completed
   async completeDocument({ documentId, clientId, employeeId }: CompleteDocumentRequest) {
     try {
@@ -212,9 +244,9 @@ export const backofficeDocumentService = {
       };
 
       // Get existing params or initialize - properly type cast the params
-      const existingParams = (document.params as Record<string, any>) || {};
-      const verificationHistory = existingParams.verification_history || [];
-      
+      const existingParams = (document.params as Record<string, unknown>) || {};
+      const verificationHistory = (existingParams.verification_history as unknown[]) || [];
+
       // Add new entry to verification history
       const updatedParams = {
         ...existingParams,
@@ -282,8 +314,8 @@ export const backofficeDocumentService = {
       }
 
       // Get existing params or initialize
-      const existingParams = (document.params as Record<string, any>) || {};
-      
+      const existingParams = (document.params as Record<string, unknown>) || {};
+
       // Update params with new verification history
       const updatedParams = {
         ...existingParams,
@@ -342,7 +374,7 @@ export const backofficeDocumentService = {
       console.log('File uploaded successfully to storage:', data.path);
       
       // Construct the full public URL
-      const base = (import.meta as any).env?.VITE_SUPABASE_PUBLIC_STORAGE_BASE_URL || 'https://ybvxkiubnnixntghojyy.supabase.co/storage/v1/object/public';
+      const base = (import.meta as Record<string, unknown> & { env?: Record<string, string> }).env?.VITE_SUPABASE_PUBLIC_STORAGE_BASE_URL;
       const normalizedBase = base.replace(/\/$/, '');
       const publicUrl = `${normalizedBase}/employee_other_type_statement/${data.path}`;
       console.log('Generated public URL:', publicUrl);

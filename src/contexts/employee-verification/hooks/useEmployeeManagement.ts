@@ -1,95 +1,220 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useRef, useEffect } from 'react';
 import { toast } from 'sonner';
-import { getActiveEmployeesFromApi } from '@/services/employee/employeeRetrievalService';
-import { Employee } from '../types';
+import { Employee, VerificationDocument } from '../types';
 import { useEmployeeStore } from '@/store/EmployeeContext';
-import { getCurrentUser, getIsBackofficeUser } from '@/store/authSelectors';
+import { getIsBackofficeUser } from '@/store/authSelectors';
 import { useSafeClient } from '@/hooks/useSafeClient';
+import { supabase } from '@/integrations/supabase/client';
+import { ensureMinDuration } from '@/lib/utils';
+import { useEmployeeVerificationAccess } from '@/hooks/useModuleAccess';
+
+export interface EmployeeListFilters {
+  search?: string;
+  departmentId?: string[];
+  documentTypeId?: string[];
+  documentStatus?: string[];
+}
+
+const PAGE_SIZE = 10;
+
+const mapEdgeEmployeeToEmployee = (record: Record<string, unknown>): Employee => {
+  const department = record.department;
+  const departmentName = typeof department === 'object' && department !== null
+    ? department.department_name || ''
+    : department || '';
+
+  const employeeType = record.employee_type;
+  const typeName = typeof employeeType === 'object' && employeeType !== null
+    ? employeeType.type_name || ''
+    : employeeType || '';
+
+  const documents: VerificationDocument[] = ((record.documentSummaries as unknown[]) || []).map((doc: Record<string, unknown>) => ({
+    id: doc.id,
+    employeeId: record.id,
+    documentTypeId: doc.documentTypeId || '',
+    documentTypeName: doc.documentTypeName || 'Unknown',
+    documentNumber: '',
+    documentImage: '',
+    verificationStatus: (doc.verificationStatus as 'verified' | 'failed' | 'pending') || 'pending',
+    verificationMethod: 'manual' as const,
+    personalInfo: doc.personalInfo || undefined,
+    employee_docs_log: [],
+    params: {},
+    cronActivate: false,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  }));
+
+  return {
+    id: record.id,
+    employeeId: record.employee_id || '',
+    name: (record.aadhar_verified_name as string) || `${record.first_name || ''} ${record.last_name || ''}`.trim(),
+    firstName: record.first_name || '',
+    lastName: record.last_name || '',
+    aadharVerifiedName: (record.aadhar_verified_name as string) || undefined,
+    email: record.email || '',
+    phone: record.phone || '',
+    designation: record.designation || '',
+    dateOfBirth: '',
+    address: '',
+    joiningDate: record.joining_date || new Date().toISOString(),
+    department: departmentName,
+    position: typeName,
+    employeeType: typeName,
+    status: record.status === true,
+    createdAt: record.created_at || new Date().toISOString(),
+    updatedAt: record.updated_at || new Date().toISOString(),
+    isSuperAdmin: record.is_super_admin,
+    isCpdInvolved: record.is_cpd_involved === true,
+    documents,
+    clientId: record.client_id,
+    profileDocuments: Array.isArray(record.documents) ? record.documents : [],
+  } as Employee;
+};
 
 export const useEmployeeManagement = () => {
   const [employees, setEmployees] = useState<Employee[]>([]);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [totalCount, setTotalCount] = useState(0);
+  const [totalEmployeesCount, setTotalEmployeesCount] = useState(0);
+  const [verifiedEmployeesCount, setVerifiedEmployeesCount] = useState(0);
+  const [unverifiedEmployeesCount, setUnverifiedEmployeesCount] = useState(0);
+  const [noDocumentsEmployeesCount, setNoDocumentsEmployeesCount] = useState(0);
+  const [isLoading, setIsLoading] = useState(false);
+
   const { state } = useEmployeeStore();
   const { client } = useSafeClient();
-  
+
   // Get authentication state from Redux
-  const currentUser = getCurrentUser(state);
   const isBackofficeUser = getIsBackofficeUser(state);
+  const { isSuperAdmin, hasEmployeeVerificationAdmin, currentEmployeeId } = useEmployeeVerificationAccess();
+  const accessRef = useRef({ employeeId: currentEmployeeId, isAdmin: isSuperAdmin || hasEmployeeVerificationAdmin });
+  const lastFiltersRef = useRef<EmployeeListFilters>({});
+  const lastPageRef = useRef(1);
+  const statsLoadedRef = useRef(false);
+  // Skip the refetch on mount; the initial-load effect already performs the first fetch.
+  const isFirstAccessEffectRef = useRef(true);
+  // Latest getClientId — updated every render so fetchEmployees (stable ref) always reads current value
+  const getClientIdRef = useRef<() => string | null>(() => null);
+  // Incremented on each call; lets us discard stale responses when a newer call wins
+  const requestIdRef = useRef(0);
 
-  // Determine the client ID to use
+  const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
+
+  // Keep ref in sync without making it a fetchEmployees dependency
   const getClientId = useCallback(() => {
-    // For backoffice users, use the selected client from context
-    if (isBackofficeUser && client?.id) {
-      return client.id;
-    }
-    
-    // For regular users, use their own client ID
-    return currentUser?.clientId || null;
-  }, [isBackofficeUser, client?.id, currentUser?.clientId]);
+    if (isBackofficeUser && client?.id) return client.id;
+    return state.activeClientId || state.clientId || null;
+  }, [isBackofficeUser, client?.id, state.activeClientId, state.clientId]);
+  getClientIdRef.current = getClientId;
 
-  const fetchEmployees = useCallback(async (): Promise<Employee[]> => {
+  // fetchEmployees has NO external dependencies → stable reference forever.
+  // This prevents the filter-change useEffect in the page from re-firing whenever
+  // Redux/auth state changes (which would previously create a duplicate list call).
+  const fetchEmployees = useCallback(async (
+    filters?: EmployeeListFilters,
+    page?: number,
+    forceStats?: boolean
+  ): Promise<Employee[]> => {
+    const clientId = getClientIdRef.current();
+
+    if (!clientId) {
+      setEmployees([]);
+      return [];
+    }
+
+    const effectiveFilters = filters !== undefined ? filters : lastFiltersRef.current;
+    const effectivePage = page !== undefined ? page : lastPageRef.current;
+
+    if (filters !== undefined) lastFiltersRef.current = filters;
+    if (page !== undefined) lastPageRef.current = page;
+
+    // Stamp this call; if a newer call arrives before we finish, we discard our result
+    const myRequestId = ++requestIdRef.current;
+
+    setIsLoading(true);
     try {
-      const clientId = getClientId();
-      
-      if (!clientId) {
-        console.log('No client ID available, skipping employee fetch');
-        setEmployees([]);
-        return [];
+      const includeStats = forceStats || !statsLoadedRef.current;
+
+      // Wrapped with a minimum duration so the loading spinner is reliably
+      // visible even when the response is very fast — otherwise pagination
+      // clicks can resolve within a single frame and the spinner never
+      // appears to flash.
+      const { data, error } = await ensureMinDuration(supabase.functions.invoke('employee-management', {
+        body: {
+          operation: 'list',
+          moduleContext: 'employee_verification',
+          employeeId: accessRef.current.employeeId,
+          isAdmin: accessRef.current.isAdmin,
+          clientId,
+          page: effectivePage,
+          pageSize: PAGE_SIZE,
+          includeStats,
+          filters: {
+            search: effectiveFilters.search || '',
+            departmentId: effectiveFilters.departmentId || [],
+            documentTypeId: effectiveFilters.documentTypeId || [],
+            documentStatus: effectiveFilters.documentStatus || [],
+          },
+        },
+      }));
+
+      // A newer call already completed — discard this stale response
+      if (myRequestId !== requestIdRef.current) return [];
+
+      if (error) throw new Error(error.message || 'Failed to fetch employees');
+
+      const mapped: Employee[] = (data.employees || []).map(mapEdgeEmployeeToEmployee);
+
+      setEmployees(mapped);
+      setCurrentPage(effectivePage);
+      setTotalCount(data.total || 0);
+
+      if (data.stats) {
+        setTotalEmployeesCount(data.stats.totalEmployees || 0);
+        setVerifiedEmployeesCount(data.stats.verifiedEmployees || 0);
+        setUnverifiedEmployeesCount(data.stats.unverifiedEmployees || 0);
+        setNoDocumentsEmployeesCount(data.stats.noDocumentsEmployees || 0);
+        statsLoadedRef.current = true;
       }
 
-      console.log('Fetching employees for client:', clientId);
-      
-      // SECURITY: Always pass clientId to ensure proper filtering
-      // The enhanced API now includes document summaries
-      const employeesData = await getActiveEmployeesFromApi(clientId, false);
-      
-      console.log(`Successfully loaded ${employeesData.length} employees with documents for client: ${clientId}`);
-      
-      // Log document counts for debugging
-      employeesData.forEach(emp => {
-        const docCount = emp.documents?.length || 0;
-        const verifiedCount = emp.documents?.filter(doc => doc.verificationStatus === 'verified' || doc.verificationStatus === 'completed').length || 0;
-        console.log(`Employee ${emp.name}: ${docCount} documents, ${verifiedCount} verified`);
-      });
-
-      setEmployees(employeesData);
-      return employeesData;
+      return mapped;
     } catch (error) {
+      if (myRequestId !== requestIdRef.current) return [];
       console.error('Error fetching employees:', error);
       toast.error('Failed to load employees');
       setEmployees([]);
       return [];
+    } finally {
+      if (myRequestId === requestIdRef.current) setIsLoading(false);
     }
-  }, [getClientId]);
+   
+  }, []); // intentionally empty — reads latest values via refs
 
-  const addEmployee = useCallback(async (employeeData: Omit<Employee, 'id' | 'createdAt' | 'updatedAt'>) => {
-    // Implementation for adding employees would go here
-    // This would need to be implemented based on your specific requirements
-    console.log('Add employee not implemented yet:', employeeData);
-    throw new Error('Add employee functionality not implemented');
-  }, []);
+  useEffect(() => {
+    const nextAccess = { employeeId: currentEmployeeId, isAdmin: isSuperAdmin || hasEmployeeVerificationAdmin };
+    const accessChanged =
+      accessRef.current.employeeId !== nextAccess.employeeId ||
+      accessRef.current.isAdmin !== nextAccess.isAdmin;
+    accessRef.current = nextAccess;
+
+    if (accessChanged) {
+      // Admin scope changed, so refresh the cached stats on the next fetch.
+      statsLoadedRef.current = false;
+      // Refetch employees when module access changes to apply the updated scope.
+      if (!isFirstAccessEffectRef.current) {
+        fetchEmployees(lastFiltersRef.current, lastPageRef.current, true);
+      }
+    }
+    isFirstAccessEffectRef.current = false;
+  }, [currentEmployeeId, isSuperAdmin, hasEmployeeVerificationAdmin, fetchEmployees]);
 
   const updateEmployee = useCallback(async (id: string, updates: Partial<Employee>) => {
-    try {
-      console.log('Updating employee:', id, 'with updates:', updates);
-      
-      // For now, we'll just update the local state since the main functionality 
-      // is document verification, not employee management
-      setEmployees(prev => prev.map(emp => 
-        emp.id === id ? { ...emp, ...updates } : emp
-      ));
-      
-      // TODO: Implement actual database update if needed
-      // const { error } = await supabase
-      //   .from('employees')
-      //   .update(updates)
-      //   .eq('id', id);
-      // if (error) throw error;
-      
-      console.log('Employee updated successfully in local state');
-    } catch (error) {
-      console.error('Error updating employee:', error);
-      throw error;
-    }
+    setEmployees(prev => prev.map(emp => emp.id === id ? { ...emp, ...updates } : emp));
+  }, []);
+
+  const addEmployee = useCallback(async (employeeData: Omit<Employee, 'id' | 'createdAt' | 'updatedAt'>) => {
+    throw new Error('Add employee functionality not implemented');
   }, []);
 
   const deleteEmployee = useCallback(async (id: string) => {
@@ -104,10 +229,20 @@ export const useEmployeeManagement = () => {
 
   return {
     employees,
+    isLoading,
     fetchEmployees,
     addEmployee,
     updateEmployee,
     deleteEmployee,
-    getEmployee
+    getEmployee,
+    currentPage,
+    setCurrentPage,
+    totalCount,
+    totalPages,
+    pageSize: PAGE_SIZE,
+    totalEmployeesCount,
+    verifiedEmployeesCount,
+    unverifiedEmployeesCount,
+    noDocumentsEmployeesCount,
   };
 };

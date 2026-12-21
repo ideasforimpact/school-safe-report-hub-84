@@ -1,11 +1,13 @@
 
-import React from 'react';
+import React, { useState } from 'react';
 import Layout from '@/components/layout/Layout';
 import EditIncidentForm from './EditIncidentForm';
 import EditIncidentHeader from './EditIncidentHeader';
 import VoidIncidentDialog from './VoidIncidentDialog';
 import { useEditIncident } from '@/hooks/useEditIncident';
 import { Person } from '@/types/incident'; // Import for Person type
+import Loader from '@/components/common/Loader';
+import type { NextScenarioResult } from '@/demo_client/incident/demoScenarios';
 
 const EditIncidentPage = () => {
   const {
@@ -23,7 +25,15 @@ const EditIncidentPage = () => {
     id
   } = useEditIncident();
 
-  const handleFormSubmit = (updatedFormData: any, updatedPeople: Person[]) => {
+  // Demo Setup pipe: header → page → form. The header hosts the demo
+  // icon (top-right of the page); when clicked it stashes the chosen
+  // scenario here; the form watches this prop and applies it via its
+  // own setFormData, then calls onConsumed to clear the slot. This
+  // avoids lifting the form's entire state up to the page just for
+  // this one feature.
+  const [pendingDemo, setPendingDemo] = useState<NextScenarioResult | null>(null);
+
+  const handleFormSubmit = (updatedFormData: Record<string, unknown>, updatedPeople: Person[]) => {
     handleSubmit({
       formData: updatedFormData,
       peopleInvolved: updatedPeople
@@ -36,7 +46,7 @@ const EditIncidentPage = () => {
         <div className="space-y-4 md:space-y-6 w-full overflow-x-hidden">
           <div>
             <h1 className="text-2xl md:text-3xl font-bold">Edit Incident</h1>
-            <p className="text-gray-500">Loading incident details...</p>
+            <Loader text="Loading incident details..." />
           </div>
         </div>
       </Layout>
@@ -46,14 +56,18 @@ const EditIncidentPage = () => {
   return (
     <Layout>
       <div className="space-y-4 md:space-y-6 w-full overflow-x-hidden">
-        <EditIncidentHeader 
-          isVoided={incident?.isVoided} 
-          onVoidClick={() => setShowVoidDialog(true)} 
+        <EditIncidentHeader
+          isVoided={incident?.isVoided}
+          onVoidClick={() => setShowVoidDialog(true)}
           ticketId={incident.ticketId}
+          onDemoApply={setPendingDemo}
         />
 
-        <EditIncidentForm />
-        
+        <EditIncidentForm
+          pendingDemo={pendingDemo}
+          onDemoConsumed={() => setPendingDemo(null)}
+        />
+
         <VoidIncidentDialog
           open={showVoidDialog}
           onOpenChange={setShowVoidDialog}

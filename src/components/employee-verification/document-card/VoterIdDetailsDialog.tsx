@@ -13,7 +13,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { Textarea } from '@/components/ui/textarea';
+import { TextareaWithVoice } from '@/components/ui/textarea-with-voice';
 import { Label } from '@/components/ui/label';
 import { FileText, User, Calendar, CreditCard, MapPin, CheckCircle, Loader2, X } from 'lucide-react';
 import { useEmployeeVerification } from '@/contexts/employee-verification/EmployeeVerificationContext';
@@ -24,7 +24,7 @@ import { useAuth } from '@/contexts/AuthContext';
 interface VoterIdDetailsDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  voterIdDetails: any;
+  voterIdDetails: Record<string, unknown>;
   documentId?: string;
   onVerificationUpdate?: () => void;
   readOnly?: boolean;
@@ -53,7 +53,7 @@ const VoterIdDetailsDialog: React.FC<VoterIdDetailsDialogProps> = ({
 
   // Prepare profile image source if available
   const profileImageSrc = (() => {
-    const value = (voterInfo as any)?.profile_image || (voterInfo as any)?.photo || (voterInfo as any)?.image || (voterInfo as any)?.image_url;
+    const value = (voterInfo as Record<string, unknown>)?.profile_image || (voterInfo as Record<string, unknown>)?.photo || (voterInfo as Record<string, unknown>)?.image || (voterInfo as Record<string, unknown>)?.image_url;
     if (!value || typeof value !== 'string') return undefined;
     if (value.startsWith('http') || value.startsWith('https') || value.startsWith('data:')) return value;
     return `data:image/jpeg;base64,${value}`;
@@ -349,7 +349,7 @@ const VoterIdDetailsDialog: React.FC<VoterIdDetailsDialogProps> = ({
               <Label htmlFor="rejectReason" className="text-sm font-medium">
                 Reason for reject <span className="text-red-500">*</span>
               </Label>
-              <Textarea
+              <TextareaWithVoice
                 id="rejectReason"
                 value={rejectReason}
                 onChange={(e) => setRejectReason(e.target.value)}

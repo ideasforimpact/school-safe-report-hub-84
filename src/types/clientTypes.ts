@@ -2,6 +2,7 @@
 import { Database } from '@/integrations/supabase/types';
 import { OAuthProviderName } from '@/utils/authProviders';
 import { ModulePermissions } from '@/contexts/auth/types';
+import type { Client } from '@/contexts/ClientContext';
 
 // Use the Supabase generated types as a reference
 export type ClientRecord = Database['public']['Tables']['clients']['Row'];
@@ -28,7 +29,8 @@ export const mapDbClientToClient = (dbClient: ClientRecord) => {
     clientTypeId: dbClient.client_type_id || undefined,
     allowedDomains: dbClient.allowed_domains ? dbClient.allowed_domains.split(',') : [],
     superAdminAllowedDomains: dbClient.super_admin_allowed_domain ? dbClient.super_admin_allowed_domain.split(',') : [],
-    authProviders: parseAuthProviders(dbClient.auth_providers || '')
+    authProviders: parseAuthProviders(dbClient.auth_providers || ''),
+    isHeadOffice: dbClient.is_head_office ?? false
   };
 };
 
@@ -69,7 +71,7 @@ const parseAuthProviders = (authProviders: string): { [key in OAuthProviderName]
   };
 };
 
-export const prepareClientForDb = (client: any): Omit<ClientRecord, 'id' | 'creation_date'> => {
+export const prepareClientForDb = (client: Partial<Client> & { client_logo?: string | null }): Omit<ClientRecord, 'id' | 'creation_date'> => {
   return {
     name: client.name,
     email: client.email,
@@ -79,7 +81,7 @@ export const prepareClientForDb = (client: any): Omit<ClientRecord, 'id' | 'crea
     logo: client.logo || null,
     client_logo: client.client_logo || null,
     institution_type: client.institutionType || null,
-    client_type_id: client.clientTypeId || null,
+    client_type_id: client.clientTypeId,
     allowed_domains: client.allowedDomains && client.allowedDomains.length > 0 
       ? client.allowedDomains.join(',') 
       : null,
@@ -91,6 +93,7 @@ export const prepareClientForDb = (client: any): Omit<ClientRecord, 'id' | 'crea
           .filter(([_, enabled]) => enabled)
           .map(([provider]) => provider)
           .join(',')
-      : null
+      : null,
+    is_head_office: client.isHeadOffice === true
   };
 };

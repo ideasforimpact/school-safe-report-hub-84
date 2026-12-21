@@ -1,12 +1,12 @@
 
 import React, { createContext, useContext, useEffect } from 'react';
+import { useLocation } from 'react-router-dom';
 import { useAuth } from '../auth';
 import { AssessmentContextType } from './types';
 import { useTemplateManagement } from './hooks/useTemplateManagement';
 import { useQuestionManagement } from './hooks/useQuestionManagement';
 import { useAssignmentManagement } from './hooks/useAssignmentManagement';
 import { useResponseManagement } from './hooks/useResponseManagement';
-import { initializeMockData } from '@/components/assessments/data/initialMockData';
 
 const AssessmentContext = createContext<AssessmentContextType | undefined>(undefined);
 
@@ -20,12 +20,19 @@ export const useAssessment = () => {
 
 export const AssessmentProvider: React.FC<{children: React.ReactNode}> = ({ children }) => {
   const { user } = useAuth();
-  
-  // Initialize mock data when the app starts
-  useEffect(() => {
-    initializeMockData();
-  }, []);
-  
+  const location = useLocation();
+  const isUsersRoute = location.pathname === '/users';
+  // /settings hosts every configuration tab behind the same URL, so matching
+  // the bare pathname fired this fetch no matter which tab was open. Require
+  // the Assessment Configuration tab specifically (SettingsPage mirrors the
+  // active tab into ?tab=) — the other route prefixes are single-purpose pages
+  // and don't need this narrowing.
+  const settingsTab = new URLSearchParams(location.search).get('tab');
+  const isAssessmentRoute =
+    location.pathname.startsWith('/assessments') ||
+    location.pathname.startsWith('/backoffice/assessments') ||
+    (location.pathname.startsWith('/settings') && settingsTab === 'assessment');
+
   // Set up template management
   const { 
     templates, 
@@ -34,8 +41,9 @@ export const AssessmentProvider: React.FC<{children: React.ReactNode}> = ({ chil
     deleteTemplate, 
     getTemplateById,
     setTemplates,
-    refreshTemplates
-  } = useTemplateManagement(user?.id);
+    refreshTemplates,
+    loading 
+  } = useTemplateManagement(user?.id, !isUsersRoute && isAssessmentRoute);
   
   // Set up assignment management
   const { 
@@ -80,7 +88,8 @@ export const AssessmentProvider: React.FC<{children: React.ReactNode}> = ({ chil
     deleteTemplate: handleDeleteTemplate,
     getTemplateById,
     refreshTemplates,
-    
+    loading,
+
     addQuestion,
     updateQuestion,
     removeQuestion,

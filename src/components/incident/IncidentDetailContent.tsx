@@ -12,7 +12,6 @@ import InlineCommentForm from './CommentForm.inline';
 import SupportingDocuments from './SupportingDocuments';
 import AuditTrail from '@/components/AuditTrail';
 import { Incident, Comment as IncidentComment, FileItem } from '@/types/incident';
-import { IncidentDocument } from '@/services/incident/incidentDocumentService';
 import { useIncidents } from '@/contexts/incident';
 import { useAuth } from '@/contexts/auth/AuthContext';
 import { formatUserFullName } from '@/utils/userUtils';
@@ -43,6 +42,7 @@ interface IncidentDetailContentProps {
   updateIncident: () => Promise<void>;
   navigate: ReturnType<typeof useNavigate>;
   onRefreshIncident?: () => Promise<void>;
+  isReadOnly?: boolean;
 }
 
 const IncidentDetailContent: React.FC<IncidentDetailContentProps> = ({
@@ -69,7 +69,8 @@ const IncidentDetailContent: React.FC<IncidentDetailContentProps> = ({
   isAdmin,
   updateIncident,
   navigate,
-  onRefreshIncident
+  onRefreshIncident,
+  isReadOnly = false
 }) => {
   const { users } = useIncidents();
   const { user: authUser } = useAuth();
@@ -77,7 +78,6 @@ const IncidentDetailContent: React.FC<IncidentDetailContentProps> = ({
   const [localCommentFiles, setLocalCommentFiles] = useState<FileItem[]>([]);
   const [localIsSubmitting, setLocalIsSubmitting] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
-  const [currentIncident, setCurrentIncident] = useState(incident);
   const [isRefreshingIncident, setIsRefreshingIncident] = useState(false);
 
   // Function to refresh incident details after comment submission
@@ -112,25 +112,18 @@ const IncidentDetailContent: React.FC<IncidentDetailContentProps> = ({
   const userName = authUser ? formatUserFullName(authUser) : 'Unknown User';
   const userId = authUser?.id || 'unknown';
 
-  // Use currentIncident instead of incident for display
-  const displayIncident = currentIncident;
-
-  // Convert incident documents to the expected format
-  const convertedDocuments: IncidentDocument[] = (displayIncident.documents || []).map((doc: any) => ({
-    id: doc.id || crypto.randomUUID(),
-    name: doc.name || 'Unknown Document',
-    type: doc.type || 'application/octet-stream',
-    size: doc.size || 0,
-    url: doc.url || doc.data || '',
-    path: doc.path || '',
-    uploadedAt: doc.uploadedAt || new Date().toISOString()
-  }));
+  // Use incident prop for display
+  const displayIncident = incident;
 
   // Determine if user can upload documents (admin users)
-  const canUploadDocuments = isAdmin;
+  const canUploadDocuments = isAdmin && !isReadOnly;
+
+  // Same flag as IncidentDetail.tsx — keeps this wrapper's width consistent
+  // with whichever layout (ticket rail vs. pre-existing) is active.
+  const showTicketRail = import.meta.env.VITE_INCIDENT_TICKET_RAIL_ENABLED === 'true';
 
   return (
-    <div className="container max-w-6xl py-6">
+    <div className={showTicketRail ? 'w-full py-6' : 'w-full px-4 sm:px-6 lg:px-8 py-6'}>
       {/* Loading overlay for incident refresh */}
       {isRefreshingIncident && (
         <div className="fixed inset-0 bg-black/20 flex items-center justify-center z-50">
@@ -169,7 +162,9 @@ const IncidentDetailContent: React.FC<IncidentDetailContentProps> = ({
         <TabsContent value="documents" className="mt-6">
           <SupportingDocuments
             incidentId={displayIncident.id}
-            canDelete={isAdmin}
+            rawDocuments={displayIncident.documents}
+            rawComments={displayIncident.comments}
+            canDelete={isAdmin && !isReadOnly}
             canUpload={canUploadDocuments}
             onDocumentDeleted={onRefreshIncident}
           />
@@ -177,16 +172,18 @@ const IncidentDetailContent: React.FC<IncidentDetailContentProps> = ({
 
         <TabsContent value="comments" className="mt-6 space-y-6">
           {/* Add Comment Form */}
-          <InlineCommentForm
-            incidentId={displayIncident.id}
-            commentText={localCommentText}
-            setCommentText={setLocalCommentText}
-            commentFiles={localCommentFiles}
-            setCommentFiles={setLocalCommentFiles}
-            isSubmitting={localIsSubmitting}
-            setIsSubmitting={setLocalIsSubmitting}
-            onCommentAdded={handleCommentAdded}
-          />
+          {!isReadOnly && (
+            <InlineCommentForm
+              incidentId={displayIncident.id}
+              commentText={localCommentText}
+              setCommentText={setLocalCommentText}
+              commentFiles={localCommentFiles}
+              setCommentFiles={setLocalCommentFiles}
+              isSubmitting={localIsSubmitting}
+              setIsSubmitting={setLocalIsSubmitting}
+              onCommentAdded={handleCommentAdded}
+            />
+          )}
 
           {/* Comments List */}
           <CommentsList

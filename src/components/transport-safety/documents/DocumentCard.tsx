@@ -5,13 +5,15 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { VehicleDocument } from '@/types/transportSafety';
 import DocumentStatusBadge from '@/components/transport-safety/DocumentStatusBadge';
+import { formatDate } from '@/lib/Dateformat';
 
 interface DocumentCardProps {
   document: VehicleDocument;
   onEdit: (document: VehicleDocument) => void;
+  isReadOnly?: boolean;
 }
 
-const DocumentCard: React.FC<DocumentCardProps> = ({ document, onEdit }) => {
+const DocumentCard: React.FC<DocumentCardProps> = ({ document, onEdit, isReadOnly = false }) => {
   return (
     <Card className="overflow-hidden">
       <CardContent className="p-0">
@@ -36,23 +38,25 @@ const DocumentCard: React.FC<DocumentCardProps> = ({ document, onEdit }) => {
               <span className="text-gray-500">Verification:</span> {document.verificationStatus || 'Unverified'}
             </div>
             <div>
-              <span className="text-gray-500">Issued:</span> {new Date(document.issuedDate).toLocaleDateString()}
+              <span className="text-gray-500">Issued:</span> {document.issuedDate ? formatDate(document.issuedDate) : 'Not Available'}
             </div>
             <div>
-              <span className="text-gray-500">Expires:</span> {new Date(document.expiryDate).toLocaleDateString()}
+              <span className="text-gray-500">Expires:</span> {document.expiryDate ? formatDate(document.expiryDate) : 'Not Available'}
             </div>
           </div>
 
-          <div className="mt-4 flex justify-end space-x-2">
-            <Button variant="outline" size="sm" className="flex items-center" onClick={() => onEdit(document)}>
-              <Pencil className="h-4 w-4 mr-2" />
-              Edit
-            </Button>
-            <Button variant="outline" size="sm" className="flex items-center">
-              <FileUp className="h-4 w-4 mr-2" />
-              Upload Copy
-            </Button>
-          </div>
+          {!isReadOnly && (
+            <div className="mt-4 flex justify-end space-x-2">
+              <Button variant="outline" size="sm" className="flex items-center" onClick={() => onEdit(document)}>
+                <Pencil className="h-4 w-4 mr-2" />
+                Edit
+              </Button>
+              <Button variant="outline" size="sm" className="flex items-center">
+                <FileUp className="h-4 w-4 mr-2" />
+                Upload Copy
+              </Button>
+            </div>
+          )}
         </div>
       </CardContent>
     </Card>

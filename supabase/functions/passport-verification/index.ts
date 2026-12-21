@@ -1,6 +1,8 @@
-// @ts-nocheck
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.43.1";
+import { logVerificationError, logVerificationSuccess } from "../_shared/verificationAuditlog.ts";
+import { recordEmployeeVerificationApiCall } from "../_shared/employeeVerificationApiCalls.ts";
+import { decryptDocNumber, maskDocNumber, maskIdFieldsDeep } from "../_shared/docNumberCrypto.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -57,6 +59,8 @@ serve(async (req) => {
     const governanceStatusId = await fetchStatusId('governance');
     const rejectedStatusId = await fetchStatusId('rejected');
     const manualStatusId = await fetchStatusId('manual');
+    const inProgessStatusId  = await fetchStatusId('in-progress');
+    const pendingStatusId = await fetchStatusId('pending');
 
     if (action === 'apiVerify') {
       if (!documentId) {
@@ -65,24 +69,63 @@ serve(async (req) => {
 
       const { data: document, error: docError } = await supabase
         .from('employee_documents')
-        .select('document_number, params, employee_docs_log')
+        .select('document_number, params, employee_docs_log, employee_id, document_type_id')
         .eq('id', documentId)
         .single();
       if (docError || !document) {
         return new Response(JSON.stringify({ error: 'Document not found' }), { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
       }
 
-      const fileNumber = document.document_number; // passport file number
+      // #974: passport file number is stored encrypted; decrypt only for the provider call
+      const fileNumber = await decryptDocNumber(document.document_number); // passport file number
       const dob = document.params?.DOB;
       const existingLogs = document.employee_docs_log || [];
+      const employeeId = document.employee_id;
+      let documentTypeId = document.document_type_id;
+      if (!documentTypeId) {
+        // Fallback: resolve passport document_type_id by name
+        const { data: passportType, error: passportTypeError } = await supabase
+          .from("employee_document_type")
+          .select("id")
+          .eq("name", "PASSPORT")
+          .single();
 
+        if (!passportTypeError && passportType?.id) {
+          documentTypeId = passportType.id;
+        } else {
+          console.warn("Passport verification: unable to resolve document_type_id", {
+            documentId,
+            passportTypeError,
+          });
+        }
+      }
       if (!fileNumber || !dob) {
         return new Response(JSON.stringify({ error: 'File number and DOB are required' }), { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
       }
 
+      let apiCallOutcomeRecorded = false;
+      const safeRecord = async (isSuccess: boolean) => {
+        try {
+          await recordEmployeeVerificationApiCall({
+            supabase,
+            employeeId,
+            documentId,
+            documentTypeId: documentTypeId ?? null,
+            provider: "surepass",
+            primaryProvider: "surepass",
+            isMultiple: false,
+            isSuccess,
+          });
+        } catch (e) {
+          console.error("Passport API call counter record failed:", e);
+        } finally {
+          apiCallOutcomeRecorded = true;
+        }
+      };
+
       try {
         console.log("Making request to Surepass API to verify passport with:", {
-          fileNumber,
+          fileNumber: maskDocNumber(fileNumber),
           dob,
           baseUrl
         });
@@ -96,9 +139,7 @@ serve(async (req) => {
           body: JSON.stringify({ id_number: fileNumber, dob })
         });
 
-        console.log(response,"response");
-        
-
+          
         // Check if response is OK before parsing JSON
         if (!response.ok) {
           const errorText = await response.text();
@@ -115,15 +156,20 @@ serve(async (req) => {
             response: { error: errorData.message || `HTTP ${response.status}`, status: response.status }
           };
 
+          const isSensitiveError = response.status === 401 || response.status === 429;
           await supabase.from('employee_documents').update({
             employee_docs_log: [...existingLogs, logEntry],
             api_verification_status: 'failed',
+            verification_status: isSensitiveError ? 'pending' : 'in-progress',
+            document_status_id: isSensitiveError ? pendingStatusId : inProgessStatusId,
             api_verification_method: 'api',
             api_verification_date: null
           }).eq('id', documentId);
 
-          let userFriendlyError = "Passport verification failed. Please try again.";
+          const IN_PROGRESS_MESSAGE = "Your verification request is being processed. In some cases, additional checks are required to ensure accuracy and compliance.";
+          let userFriendlyError = isSensitiveError ? "Passport verification failed. Please try again." : IN_PROGRESS_MESSAGE;
           let errorCode = "PASSPORT_VERIFICATION_FAILED";
+          let error_key: string | undefined;
 
           if (response.status === 401) {
             userFriendlyError = "Authentication failed. Please contact administrator.";
@@ -131,7 +177,24 @@ serve(async (req) => {
           } else if (response.status === 429) {
             userFriendlyError = "Too many verification attempts. Please try again after some time.";
             errorCode = "API_LIMIT_EXCEEDED";
+          } else {
+            error_key = "in-progress";
           }
+          await logVerificationError(supabase, {
+            employeeId,
+            documentId,
+            provider: 'surepass',
+            statusCode: response.status,
+            message: response.statusText,
+            response: response,
+            bothFallback: false,
+            documentTypeId: documentTypeId ?? undefined,
+            documentTypeName: 'PASSPORT',
+            documentNumber: fileNumber
+          });
+
+          // API call failed (HTTP not OK) => failed++
+          await safeRecord(false);
 
           return new Response(
             JSON.stringify({
@@ -139,7 +202,8 @@ serve(async (req) => {
               error: userFriendlyError,
               errorCode: errorCode,
               originalError: errorData.message,
-              status_code: response.status
+              status_code: response.status,
+              ...(error_key !== undefined && { error_key })
             }),
             { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
           );
@@ -148,7 +212,9 @@ serve(async (req) => {
         // Parse JSON response
         let apiResponse;
         try {
-          apiResponse = await response.json();
+          // #974: logic below only reads success/status_code/message, so mask the file number
+          // before the response is logged, persisted or returned
+          apiResponse = maskIdFieldsDeep(await response.json());
         } catch (parseError: any) {
           // If JSON parsing fails, it's likely a connection/network issue
           const logEntry = {
@@ -160,9 +226,14 @@ serve(async (req) => {
           await supabase.from('employee_documents').update({
             employee_docs_log: [...existingLogs, logEntry],
             api_verification_status: 'failed',
+            verification_status:'in-progress',
+            document_status_id: inProgessStatusId,
             api_verification_method: 'api',
             api_verification_date: null
           }).eq('id', documentId);
+
+          // Unable to parse Surepass response => failed++
+          await safeRecord(false);
 
           return new Response(
             JSON.stringify({
@@ -182,6 +253,8 @@ serve(async (req) => {
 
         // On success (status_code 200), persist api_* columns and keep verification pending
         if (apiResponse?.success && apiResponse?.status_code === 200) {
+          await safeRecord(true);
+
           await supabase.from('employee_documents').update({
             verification_status: 'pending',
             employee_docs_log: [...existingLogs, logEntry],
@@ -190,6 +263,17 @@ serve(async (req) => {
             api_verification_method: 'api',
             api_verification_date: new Date().toISOString()
           }).eq('id', documentId);
+          
+          await logVerificationSuccess(supabase, {
+            employeeId,
+            documentId,
+            provider: 'surepass',
+            statusCode: apiResponse.status_code,
+            response: apiResponse,
+            documentTypeId: documentTypeId ?? undefined,
+            documentTypeName: 'PASSPORT',
+            documentNumber: fileNumber
+          });
 
           return new Response(
             JSON.stringify({
@@ -200,33 +284,46 @@ serve(async (req) => {
             { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
           );
         } else {
-          // Failure path: mark API attempt and store response
-          await supabase.from('employee_documents').update({
-            employee_docs_log: [...existingLogs, logEntry],
-            api_response_data: apiResponse,
-            api_verification_status: 'failed',
-            api_verification_method: 'api',
-            api_verification_date: null
-          }).eq('id', documentId);
+          // API response indicates failure/in-progress => failed++
+          await safeRecord(false);
 
-          // Parse specific error types for user-friendly messages
-          let userFriendlyError = "Passport verification failed";
+          // Parse specific error types for user-friendly messages; use in-progress message only when status_code indicates processing
+          const IN_PROGRESS_MSG = "Your verification request is being processed. In some cases, additional checks are required to ensure accuracy and compliance.";
+          const statusCode = apiResponse?.status_code;
+          let userFriendlyError = IN_PROGRESS_MSG;
           let errorCode = "PASSPORT_VERIFICATION_FAILED";
+          let error_key: string | undefined = isInProgressStatus ? "in-progress" : undefined;
 
           if (apiResponse?.message) {
             const message = apiResponse.message.toLowerCase();
             if (message.includes('invalid passport') || message.includes('not found')) {
               userFriendlyError = "This Passport number is not found in government records";
               errorCode = "PASSPORT_INVALID";
+              error_key = 'failed';
             } else if (message.includes('format') || message.includes('pattern')) {
               userFriendlyError = "Please enter a valid Passport file number";
               errorCode = "PASSPORT_INVALID_FORMAT";
+              error_key = 'failed';
             } else if (message.includes('dob') || message.includes('date of birth')) {
               userFriendlyError = "Date of birth doesn't match with Passport records";
               errorCode = "PASSPORT_DOB_MISMATCH";
-            } else {
-              userFriendlyError = "Passport verification failed. Please check the details and try again.";
+              error_key = 'failed';
             }
+          }
+
+          if (apiResponse?.success === false) {
+            await logVerificationError(supabase, {
+              employeeId,
+              documentId,
+              provider: 'surepass',
+              statusCode: apiResponse?.status_code,
+              message: apiResponse?.message,
+              response: apiResponse,
+              bothFallback: false,
+              documentTypeId: documentTypeId ?? undefined,
+              documentTypeName: 'PASSPORT',
+              documentNumber: fileNumber
+            });
           }
 
           return new Response(
@@ -236,13 +333,19 @@ serve(async (req) => {
               errorCode: errorCode,
               originalError: apiResponse?.message,
               data: apiResponse,
-              status_code: apiResponse?.status_code
+              status_code: apiResponse?.status_code,
+              ...(error_key !== undefined && { error_key })
             }),
             { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
           );
         }
       } catch (error: any) {
         console.error("Error verifying Passport with Surepass API:", error);
+
+        // Only count failed when we haven't already recorded based on API response.
+        if (!apiCallOutcomeRecorded) {
+          await safeRecord(false);
+        }
 
         // API call failed completely - set to failed status
         await supabase.from('employee_documents').update({
@@ -277,6 +380,18 @@ serve(async (req) => {
           errorCode = "NETWORK_ERROR";
         }
 
+        await logVerificationError(supabase, {
+          employeeId,
+          documentId,
+          provider: "surepass",
+          message: (error as Error).message,
+          response: { error: (error as Error).message },
+          bothFallback: false,
+          documentTypeId: documentTypeId ?? undefined,
+          documentTypeName: 'PASSPORT',
+          documentNumber: fileNumber
+        });
+
         return new Response(
           JSON.stringify({
             success: false,
@@ -299,7 +414,7 @@ serve(async (req) => {
       const logs = existing?.employee_docs_log || [];
 
       await supabase.from('employee_documents').update({
-        document_status_id: governanceStatusId,
+        document_status_id: manualStatusId,
         verification_status: 'verified',
         verified_by: verified_by_employee_id || null,
         employee_docs_log: [...logs, { timestamp: new Date().toISOString(), action: 'verify_passport_manual', notes: verification_notes || 'Document manually verified by staff.' }]
@@ -335,7 +450,7 @@ serve(async (req) => {
       await supabase.from('employee_documents').update({
         document_status_id: rejectedStatusId,
         verification_status: 'failed',
-        verified_by: null,
+        verified_by: verified_by_employee_id || null,
         reject_reason: reject_reason || 'Document verification rejected by staff.',
         api_verification_date: null,
         employee_docs_log: [...logs, { timestamp: new Date().toISOString(), action: 'reject_passport', notes: reject_reason || 'Document verification rejected by staff.' }]

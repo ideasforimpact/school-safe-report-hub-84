@@ -4,6 +4,8 @@ import { useEmployeeStore } from '@/store/EmployeeContext';
 import { useEmployeeAccess } from '@/contexts/auth/hooks/useEmployeeAccess';
 import { setConfiguredModules } from '@/store/employeeActions';
 import { toast } from 'sonner';
+import { useLocation, useNavigate } from 'react-router-dom';
+import type { Module } from '@/store/types';
 
 /**
  * Hook to sync module access in real-time when changes occur
@@ -16,12 +18,14 @@ export const useRealtimeModuleSync = () => {
   
   // Toast deduplication: prevent multiple identical toasts within 5 seconds
   const lastToastTimeRef = useRef<number>(0);
+  const previousModuleListSignatureRef = useRef<string | null>(null);
   const TOAST_DEBOUNCE_MS = 5000; // 5 seconds
-
+  const navigate = useNavigate();
+  const location = useLocation();
   const refreshModules = useCallback(async () => {
     const employeeId = getEmployeeId();
     const clientId = getClientId();
-    
+    const normalize = (p: string) => p.toLowerCase().replace(/\/+$/, '');
     if (!employeeId || !clientId) {
       return;
     }
@@ -41,7 +45,7 @@ export const useRealtimeModuleSync = () => {
 
       const isSuperAdmin = employeeData?.is_super_admin || false;
       
-      let configuredModules: any[] = [];
+      let configuredModules: Module[] = [];
       
       if (isSuperAdmin) {
         // For super admins, fetch all modules enabled for the client
@@ -71,7 +75,7 @@ export const useRealtimeModuleSync = () => {
           return {
             id: moduleObj.id,
             name: moduleObj.name,
-            key: moduleObj.level,
+            // Must match the module key derived during login so ModuleGuard continues to work.
             icon: moduleObj.icon || '',
             level: moduleObj.level,
             enabled: true,
@@ -80,7 +84,7 @@ export const useRealtimeModuleSync = () => {
             url: moduleObj.url || `/${moduleObj.name.toLowerCase().replace(/\s+/g, '-')}`
           };
         }).filter(Boolean) || [];
-        
+
       } else {
         // First fetch all client modules to understand what's available
         const { data: clientModules, error: clientModulesError } = await supabase
@@ -137,7 +141,8 @@ export const useRealtimeModuleSync = () => {
           return {
             id: moduleObj.id,
             name: moduleObj.name,
-            key: moduleObj.level,
+            // Same fix as the super-admin branch above — key must be name-derived.
+            key: moduleObj.name.toLowerCase().replace(/\s+/g, '_'),
             icon: moduleObj.icon || '',
             level: moduleObj.level,
             enabled: true,
@@ -154,23 +159,57 @@ export const useRealtimeModuleSync = () => {
         if (b.order === null || b.order === undefined) return -1;
         return a.order - b.order;
       });
+      const currentModuleListSignature = configuredModules
+        .map(m => String(m.id))
+        .sort()
+        .join('|');
+      const hadPreviousModuleList = previousModuleListSignatureRef.current !== null;
+      const moduleListChanged =
+        hadPreviousModuleList &&
+        previousModuleListSignatureRef.current !== currentModuleListSignature;
+      previousModuleListSignatureRef.current = currentModuleListSignature;
 
       // Update the configured modules in Redux store
       dispatch(setConfiguredModules(configuredModules));
-      
-      // Show toast notification with deduplication - only if enough time has passed
-      const currentTime = Date.now();
-      if (currentTime - lastToastTimeRef.current > TOAST_DEBOUNCE_MS) {
-        lastToastTimeRef.current = currentTime;
-        toast.info('New module assigned', {
-          description: 'A new module has been assigned to your organization. Your module list has been updated.',
-        });
+      const currentPath = normalize(location.pathname);
+
+      if (currentPath.startsWith('/backoffice')) return;
+
+      if (configuredModules.length === 0) return;
+
+      const enabledUrls = configuredModules
+        .filter(m => m.enabled && m.url)
+        .map(m => normalize(m.url));
+
+      if (enabledUrls.length === 0) return;
+
+      const isAllowed = enabledUrls.some(url =>
+        currentPath.startsWith(url)
+      );
+
+      if (!isAllowed && state.isSwitchedContext !== true) {
+        const redirectTarget = enabledUrls[0];
+        console.warn(
+          'Realtime module disabled → redirecting to:',
+          redirectTarget
+        );
+        navigate(redirectTarget, { replace: true });
+      }
+      if (moduleListChanged) {
+        // Show toast notification with deduplication - only if enough time has passed
+        const currentTime = Date.now();
+        if (currentTime - lastToastTimeRef.current > TOAST_DEBOUNCE_MS) {
+          lastToastTimeRef.current = currentTime;
+          toast.info('New module assigned', {
+            description: 'A new module has been assigned to your organization. Your module list has been updated.',
+          });
+        }
       }
 
     } catch (error) {
       console.error('Error refreshing modules:', error);
     }
-  }, [getEmployeeId, getClientId, dispatch]);
+  }, [getEmployeeId, getClientId, dispatch, navigate, location.pathname, state.isSwitchedContext]);
 
   useEffect(() => {
     const employeeId = getEmployeeId();

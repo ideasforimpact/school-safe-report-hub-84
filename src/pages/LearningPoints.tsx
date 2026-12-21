@@ -1,15 +1,16 @@
 import React from 'react';
 import Layout from '@/components/layout/Layout';
 import { Card, CardContent } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { Pagination, PaginationContent, PaginationItem, PaginationLink, PaginationNext, PaginationPrevious } from '@/components/ui/pagination';
+import DebouncedSearchInput from '@/components/common/DebouncedSearchInput';
+import TablePaginationBar from '@/components/common/TablePaginationBar';
 import { fetchLearningPoints, LearningPointRecord } from '@/services/learningPointsService';
 import { useEmployeeStore } from '@/store/EmployeeContext';
 import { ArrowLeft } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useNavigate } from 'react-router-dom';
+import Loader from '@/components/common/Loader';
 
 const PAGE_SIZE_OPTIONS = [10, 25, 50];
 
@@ -24,6 +25,10 @@ const LearningPointsPage: React.FC = () => {
   const [pageSize, setPageSize] = React.useState<number>(10);
   const [currentPage, setCurrentPage] = React.useState<number>(1);
   const [loading, setLoading] = React.useState<boolean>(true);
+  // Mirrors IncidentsList's showLoader pattern: hides header/filters until the
+  // first fetch settles, then never re-fires so later pagination/filter
+  // refetches only swap the table body below.
+  const [showLoader, setShowLoader] = React.useState<boolean>(true);
   const [data, setData] = React.useState<LearningPointRecord[]>([]);
   const [totalCount, setTotalCount] = React.useState<number>(0);
 
@@ -33,7 +38,10 @@ const LearningPointsPage: React.FC = () => {
   const [subcategories, setSubcategories] = React.useState<string[]>([]);
 
   const loadData = React.useCallback(async () => {
-    if (!clientId) return;
+    if (!clientId) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     const res = await fetchLearningPoints(clientId, currentPage, pageSize, {
       search,
@@ -55,10 +63,27 @@ const LearningPointsPage: React.FC = () => {
     void loadData();
   }, [loadData]);
 
+  React.useEffect(() => {
+    if (!loading) {
+      const timer = setTimeout(() => setShowLoader(false), 300);
+      return () => clearTimeout(timer);
+    }
+  }, [loading]);
+
   const truncate = (value: string, limit: number) => {
     if (!value) return '';
     return value.length > limit ? value.slice(0, limit) + '...' : value;
   };
+
+  if (showLoader) {
+    return (
+      <Layout>
+        <div className="flex items-center justify-center min-h-[calc(100vh-5rem)]">
+          <Loader text="Loading learning points..." />
+        </div>
+      </Layout>
+    );
+  }
 
   return (
     <Layout>
@@ -80,10 +105,10 @@ const LearningPointsPage: React.FC = () => {
             <div className="flex flex-col gap-4 md:flex-row md:items-end md:gap-6">
               <div className="w-full md:w-1/3">
                 <label className="block text-sm font-medium mb-1">Search</label>
-                <Input
-                  placeholder="Search by Incident ID, Category, Subcategory, or Learning Points"
+                <DebouncedSearchInput
                   value={search}
-                  onChange={(e) => setSearch(e.target.value)}
+                  onChange={setSearch}
+                  placeholder="Search by Incident ID, Category, Subcategory, or Learning Points"
                 />
               </div>
               <div className="w-full md:w-1/4">
@@ -147,7 +172,11 @@ const LearningPointsPage: React.FC = () => {
                 <TableBody>
                   {loading && (
                     <TableRow>
-                      <TableCell colSpan={5} className="text-center py-8 text-gray-500">Loading...</TableCell>
+                      <TableCell colSpan={5} className="p-0">
+                        <div className="flex items-center justify-center py-20">
+                          <Loader text="Loading learning points..." />
+                        </div>
+                      </TableCell>
                     </TableRow>
                   )}
                   {!loading && data.length === 0 && (
@@ -189,28 +218,14 @@ const LearningPointsPage: React.FC = () => {
               </Table>
             </div>
 
-            <div className="mt-6">
-              <Pagination>
-                <PaginationContent>
-                  <PaginationItem>
-                    <PaginationPrevious href="#" onClick={(e) => { e.preventDefault(); setCurrentPage((p) => Math.max(1, p - 1)); }} />
-                  </PaginationItem>
-                  {Array.from({ length: totalPages }).slice(0, 5).map((_, idx) => {
-                    const page = idx + 1;
-                    return (
-                      <PaginationItem key={page}>
-                        <PaginationLink href="#" isActive={currentPage === page} onClick={(e) => { e.preventDefault(); setCurrentPage(page); }}>
-                          {page}
-                        </PaginationLink>
-                      </PaginationItem>
-                    );
-                  })}
-                  <PaginationItem>
-                    <PaginationNext href="#" onClick={(e) => { e.preventDefault(); setCurrentPage((p) => Math.min(totalPages, p + 1)); }} />
-                  </PaginationItem>
-                </PaginationContent>
-              </Pagination>
-            </div>
+            <TablePaginationBar
+              currentPage={currentPage}
+              totalPages={totalPages}
+              totalCount={totalCount}
+              pageSize={pageSize}
+              itemLabel="learning points"
+              onPageChange={setCurrentPage}
+            />
           </CardContent>
         </Card>
       </div>

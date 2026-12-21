@@ -85,77 +85,31 @@ export const forceRefreshEmployeeModules = async (employeeId: string): Promise<v
   }
 };
 
-// Get employee module access items
-export const getEmployeeModuleAccessItems = async (employeeId: string): Promise<ModuleAccessItem[]> => {
+// Get module access for user (handles both super admin and regular employees).
+// Routes through the `employee-management` edge function (operation:
+// 'get_module_access') instead of querying `employee_modules`/`client_modules`
+// directly from the browser.
+export const getModuleAccessForUser = async (employee: { id: string; isSuperAdmin?: boolean; clientId?: string }): Promise<ModuleAccessItem[]> => {
   try {
-    const { data, error } = await supabase
-      .from('employee_modules')
-      .select('*, modules(id, name)')
-      .eq('employee_id', employeeId);
+    const { data, error } = await supabase.functions.invoke('employee-management', {
+      body: JSON.stringify({
+        operation: 'get_module_access',
+        employeeId: employee.id,
+        clientId: employee.clientId,
+        isSuperAdmin: employee.isSuperAdmin || false,
+      }),
+    });
 
     if (error) {
-      console.error("Error fetching module permissions:", error);
+      console.error("Error fetching module access:", error);
+      return [];
+    }
+    if (!data?.success) {
+      console.error("Error fetching module access:", data?.error);
       return [];
     }
 
-    // Map to ModuleAccessItem format
-    return data.map(item => {
-      const moduleName = item.modules?.name || 'Unknown Module';
-      const moduleKey = item.module_id;
-      
-      // Safely handle the level property which can be Json type from database
-      let levelObject: { is_admin?: boolean; [key: string]: any } = {};
-      if (item.level && typeof item.level === 'object' && !Array.isArray(item.level)) {
-        levelObject = item.level as { is_admin?: boolean; [key: string]: any };
-      }
-      
-      return {
-        name: moduleName,
-        key: moduleKey,
-        employeeId: employeeId,
-        module_id: item.module_id,
-        level: levelObject
-      };
-    });
-  } catch (error) {
-    console.error("Error getting employee module access items:", error);
-    return [];
-  }
-};
-
-// Get module access for user (handles both super admin and regular employees)
-export const getModuleAccessForUser = async (employee: { id: string; isSuperAdmin?: boolean; clientId?: string }): Promise<ModuleAccessItem[]> => {
-  try {
-    // If user is super admin, fetch all client modules
-    if (employee.isSuperAdmin && employee.clientId) {
-      const { data, error } = await supabase
-        .from('client_modules')
-        .select('*, modules(id, name)')
-        .eq('client_id', employee.clientId)
-        .eq('enabled', true);
-
-      if (error) {
-        console.error("Error fetching client modules for super admin:", error);
-        return [];
-      }
-
-      // Map to ModuleAccessItem format for super admin (all modules with admin level)
-      return data.map(item => {
-        const moduleName = item.modules?.name || 'Unknown Module';
-        const moduleKey = item.module_id;
-        
-        return {
-          name: moduleName,
-          key: moduleKey,
-          employeeId: employee.id,
-          module_id: item.module_id,
-          level: { is_admin: true } // Super admin has admin level for all modules
-        };
-      });
-    } else {
-      // For regular employees, use existing function
-      return await getEmployeeModuleAccessItems(employee.id);
-    }
+    return (data.modules || []) as ModuleAccessItem[];
   } catch (error) {
     console.error("Error getting module access for user:", error);
     return [];

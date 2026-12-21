@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { validateIPWhitelist } from '../_shared/safe-school/ipValidator.ts';
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -8,18 +9,61 @@ const corsHeaders = {
 
 type UploadFile = { fileName: string; contentType: string; base64Data: string };
 
+interface StoredFileEntry {
+  path: string;
+  parentFolderId?: string | null;
+  is_delete?: boolean | number;
+}
+
+interface ComplianceFilesEntry {
+  folder_name?: string;
+  storage_folder?: string;
+  files?: StoredFileEntry[];
+}
+
+interface ComplianceRow {
+  id: string;
+  parent_folder_id?: string | null;
+  files?: ComplianceFilesEntry[] | StoredFileEntry[];
+  folder_id?: string | null;
+  folder_exists?: boolean;
+  is_valid?: boolean;
+  valid_date?: string | null;
+}
+
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
   }
 
   try {
-    const { action, clientId, folderName, parentFolderId, files, employeeId, folderId, docId } = await req.json();
+    const { action, clientId, folderName, parentFolderId, files, employeeId, folderId, docId, objectPath, rowId, isValid, validDate, search } = await req.json();
 
     const supabaseAdmin = createClient(
       Deno.env.get("SUPABASE_URL") ?? "",
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? ""
     );
+
+    // Validate IP whitelist if clientId is provided
+    if (clientId) {
+      const url = new URL(req.url);
+      const ipValidation = await validateIPWhitelist(
+        supabaseAdmin,
+        req,
+        clientId,
+        url.pathname
+      );
+      
+      if (!ipValidation.allowed) {
+        return new Response(
+          JSON.stringify({ 
+            error: 'IP_NOT_WHITELISTED',
+            message: 'Access denied. Your IP address is not whitelisted for this client.'
+          }),
+          { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+        );
+      }
+    }
 
     const bucketName = "compliance_documents";
 
@@ -78,6 +122,133 @@ serve(async (req) => {
       return insertRes.data;
     };
 
+    if (action === "create_signed_upload_url") {
+      if (!objectPath) return new Response(JSON.stringify({ error: "objectPath is required" }), { status: 400, headers: corsHeaders });
+      const { data, error: signError } = await supabaseAdmin.storage
+        .from(bucketName)
+        .createSignedUploadUrl(objectPath);
+      if (signError || !data?.signedUrl) throw signError ?? new Error("Failed to create signed URL");
+      return new Response(JSON.stringify({ signedUrl: data.signedUrl, token: data.token, path: data.path }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+    }
+
+    if (action === "set_validity") {
+      if (!clientId || !rowId) return new Response(JSON.stringify({ error: "clientId and rowId are required" }), { status: 400, headers: corsHeaders });
+      const { data: vd, error: ve } = await supabaseAdmin
+        .from("compliance_documents")
+        .update({ is_valid: isValid, valid_date: validDate })
+        .eq("id", rowId)
+        .eq("client_id", clientId)
+        .select("id, is_valid, valid_date");
+      if (ve) throw ve;
+      return new Response(JSON.stringify({ data: vd }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+    }
+
+    if (action === "list") {
+      if (!clientId) return new Response(JSON.stringify({ error: "clientId is required" }), { status: 400, headers: corsHeaders });
+      const { data, error: listError } = await supabaseAdmin
+        .from("compliance_documents")
+        .select("id, folder_exists, folder_id, parent_folder_id, files, is_valid, valid_date")
+        .eq("client_id", clientId)
+        .eq("is_delete", 0);
+      if (listError) throw listError;
+      return new Response(JSON.stringify({ data: data ?? [] }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+    }
+
+    if (action === "search") {
+      if (!clientId) return new Response(JSON.stringify({ error: "clientId is required" }), { status: 400, headers: corsHeaders });
+
+      const term = String(search ?? "").trim().toLowerCase();
+      if (!term) {
+        return new Response(JSON.stringify({ data: { folders: [], files: [] } }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      }
+
+      const { data, error: searchError } = await supabaseAdmin
+        .from("compliance_documents")
+        .select("id, folder_exists, folder_id, parent_folder_id, files, is_valid, valid_date")
+        .eq("client_id", clientId)
+        .eq("is_delete", 0);
+      if (searchError) throw searchError;
+
+      const rows: ComplianceRow[] = (data ?? []) as ComplianceRow[];
+      const folderRows = rows.filter((r) => r.folder_exists === true);
+      const folderRowById: Record<string, ComplianceRow> = {};
+      folderRows.forEach((r) => { folderRowById[r.id] = r; });
+
+      const folderDisplayName = (row: ComplianceRow): string => {
+        const firstEntry = (row.files as any)?.[0];
+        const structuredName: string | undefined = firstEntry?.folder_name;
+        if (structuredName) return structuredName;
+        const fp: string | undefined = firstEntry?.storage_folder;
+        const parts = (fp || "").split("/");
+        return parts.length >= 2 ? parts[1] : "Folder";
+      };
+
+      const buildFolderPath = (row: ComplianceRow): string => {
+        const segments: string[] = [];
+        let current: ComplianceRow | undefined = row;
+        const visited = new Set<string>();
+        while (current && !visited.has(current.id)) {
+          visited.add(current.id);
+          segments.unshift(folderDisplayName(current));
+          if (!current.parent_folder_id) break;
+          current = folderRowById[current.parent_folder_id];
+        }
+        return segments.join(" / ");
+      };
+
+      const folderResults = folderRows
+        .map((r) => {
+          const name = folderDisplayName(r);
+          const folderPath = buildFolderPath(r);
+          const fullPath = folderPath ? `Root / ${folderPath}` : "Home";
+          return { id: r.id, name, folderId: r.folder_id ?? null, fullPath };
+        })
+        .filter((f) => f.name.toLowerCase().includes(term))
+        .slice(0, 5);
+
+      const fileRows = rows.filter((r) => r.folder_exists === false);
+      const fileResults: Array<{
+        rowId: string;
+        path: string;
+        fileName: string;
+        fullPath: string;
+        parentFolderId: string | null;
+        parentFolderName: string | null;
+        is_valid?: boolean;
+        valid_date?: string | null;
+      }> = [];
+
+      outer: for (const r of fileRows) {
+        const parentFolder = r.parent_folder_id ? folderRowById[r.parent_folder_id] : null;
+        const folderPath = parentFolder ? buildFolderPath(parentFolder) : "";
+        const parentFolderName = parentFolder ? folderDisplayName(parentFolder) : null;
+
+        for (const f of ((r.files ?? []) as any[])) {
+          if (f.is_delete && f.is_delete !== 0) continue;
+          const fileName = (f.path || "").split("/").pop() || "file";
+          if (!fileName.toLowerCase().includes(term)) continue;
+
+          const fullPath = folderPath ? `Root / ${folderPath} / ${fileName}` : `Root / ${fileName}`;
+          fileResults.push({
+            rowId: r.id,
+            path: f.path,
+            fileName,
+            fullPath,
+            parentFolderId: parentFolder ? (parentFolder.folder_id ?? null) : null,
+            parentFolderName,
+            is_valid: r.is_valid as boolean | undefined,
+            valid_date: r.valid_date as string | null | undefined,
+          });
+          if (fileResults.length >= Math.max(10 - folderResults.length, 0)) break outer;
+        }
+      }
+
+      return new Response(
+        JSON.stringify({ data: { folders: folderResults, files: fileResults } }),
+        { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
     if (action === "create_folder") {
       // Create folder (root or nested)
       const newFolderId = crypto.randomUUID();
@@ -113,8 +284,8 @@ serve(async (req) => {
 
         // Walk up to root to build path segments
         const segments: string[] = [];
-        let walker: any = parentRow;
-        const getSlug = (row: any) => row?.files?.[0]?.storage_folder ?? `${(row?.files?.[0]?.folder_name ?? "Folder").replaceAll('/', '-')}_${row?.folder_id ?? ''}`;
+        let walker: ComplianceRow | null = parentRow;
+        const getSlug = (row: ComplianceRow | null) => row?.files?.[0]?.storage_folder ?? `${(row?.files?.[0]?.folder_name ?? "Folder").replaceAll('/', '-')}_${row?.folder_id ?? ''}`;
         segments.unshift(getSlug(walker));
         while (walker?.parent_folder_id) {
           const { data: up, error: upErr } = await supabaseAdmin
@@ -137,7 +308,14 @@ serve(async (req) => {
         contentType: "application/octet-stream",
       });
 
-      const insertPayload: any = {
+      const insertPayload: {
+        client_id: string;
+        folder_exists: boolean;
+        folder_id: string;
+        files: ComplianceFilesEntry[];
+        created_by: string | null;
+        parent_folder_id?: string;
+      } = {
         client_id: clientId,
         folder_exists: true,
         folder_id: newFolderId,
@@ -232,7 +410,7 @@ serve(async (req) => {
 
         if (folderRow) {
           // Support both legacy flat files array and new structured array [{ folder_name, files: [] }]
-          let newFiles: any;
+          let newFiles: ComplianceFilesEntry[];
           if (Array.isArray(folderRow.files) && folderRow.files[0]?.files && Array.isArray(folderRow.files[0].files)) {
             const inner = folderRow.files[0].files ?? [];
             const mergedInner = inner.concat(storedPaths.map((p) => ({ path: p, parentFolderId })));
@@ -290,8 +468,8 @@ serve(async (req) => {
       // Soft delete a folder by its folder_id or docId (row id) - set is_delete = 1
       if (!folderId && !docId) throw new Error("folderId or docId is required");
 
-      let row: any = null;
-      let rowErr: any = null;
+      let row: Record<string, unknown> | null = null;
+      let rowErr: { message: string } | null = null;
       if (docId) {
         const resp = await supabaseAdmin
           .from("compliance_documents")
@@ -321,7 +499,7 @@ serve(async (req) => {
 
       // Set is_delete = 1 for all child folders
       if (childFolders && childFolders.length > 0) {
-        const childIds = childFolders.map((c: any) => c.id);
+        const childIds = childFolders.map((c: { id: string }) => c.id);
         const { error: childDelErr } = await supabaseAdmin
           .from("compliance_documents")
           .update({ is_delete: 1 })

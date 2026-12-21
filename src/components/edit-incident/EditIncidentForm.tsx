@@ -2,13 +2,14 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { Input } from '@/components/ui/input';
-import { Textarea } from '@/components/ui/textarea';
+import { TextareaWithVoice } from '@/components/ui/textarea-with-voice';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardFooter } from '@/components/ui/card';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
+import { Json } from '@/integrations/supabase/types';
 import { useAuth } from '@/contexts/auth/AuthContext';
 import { Person } from '@/types/incident';
 import { useIncidentFormData } from '@/hooks/useIncidentFormData';
@@ -16,10 +17,16 @@ import { EditIncidentData } from '@/services/incident/editIncidentService';
 import { useIncidentDocuments } from '@/hooks/useIncidentDocuments';
 import { useIncidentFormValidation } from '@/hooks/incident-form/useIncidentFormValidation';
 import AssignmentSection from './AssignmentSection';
-import DragDropFileUpload from '@/components/file/DragDropFileUpload';
+import ReusableFileUploader from '@/components/common/ReusableFileUploader';
 import PeopleInvolvedSection from '@/components/incidents/PeopleInvolvedSection';
-import { Student } from '@/types/student';
+import { useStudents } from '@/contexts/StudentContext';
 import { formatFileSize } from '@/utils/fileUtils';
+import { incidentNotificationService } from '@/services/notification/incidentNotificationService';
+import { incidentDataService } from '@/services/incident/incidentDataService';
+import { DESCRIPTION_MAX_LENGTH } from '../constants';
+import Loader from '../common/Loader';
+import { Sparkles, X, Loader2, ChevronRight } from 'lucide-react';
+import { useIncidentCategorySuggestion } from '@/hooks/useIncidentCategorySuggestion';
 
 interface EditIncidentFormProps {
   incidentData: EditIncidentData;
@@ -32,24 +39,45 @@ interface UserBasicInfo {
   name: string;
 }
 
+interface ConfigEmployee {
+  id: string;
+  first_name: string;
+  last_name: string;
+  email?: string;
+}
+
+interface ExternalPerson extends Person {
+  is_external?: boolean;
+  external_student_id?: string;
+  external_client_id?: string;
+}
+
 const EditIncidentForm: React.FC<EditIncidentFormProps> = ({ incidentData }) => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { user, employeeData } = useAuth();
+  const { students } = useStudents();
   const [isSubmitting, setIsSubmitting] = useState(false);
-  
-  // Get form configuration data from the new hook
-  const { formData: configData, loading: configLoading } = useIncidentFormData();
+  const [hasAttachmentError, setHasAttachmentError] = useState(false);
 
-  // Use the document management hook
+  // Get form configuration data from the new hook
+  const { formData: configData, employees: configEmployees, loading: configLoading } = useIncidentFormData();
+  const mappedEmployees = (configEmployees as ConfigEmployee[] || []).map((emp) => ({
+    id: emp.id,
+    firstName: emp.first_name,
+    lastName: emp.last_name,
+    email: emp.email || '',
+  }));
+
+  // Use the document management hook — seed with already-loaded documents (no extra DB call)
   const {
     supportingFiles,
     documents,
     isUploading,
     handleFilesChange,
     uploadAndSaveDocuments,
-    loadDocuments
-  } = useIncidentDocuments(id);
+  } = useIncidentDocuments(id, incidentData.documents);
+  const existingDocumentsSize = documents.reduce((sum, doc) => sum + (doc.size || 0), 0);
 
   // Add validation hook
   const { validateForm } = useIncidentFormValidation();
@@ -67,12 +95,6 @@ const EditIncidentForm: React.FC<EditIncidentFormProps> = ({ incidentData }) => 
     console.log('Priorities:', configData.priorities);
   }, [incidentData, configData]);
 
-  // Load existing documents when component mounts
-  useEffect(() => {
-    if (id) {
-      loadDocuments(id);
-    }
-  }, [id, loadDocuments]);
 
   // Form state - initialize with incident data
   const [formData, setFormData] = useState(() => ({
@@ -124,19 +146,37 @@ const EditIncidentForm: React.FC<EditIncidentFormProps> = ({ incidentData }) => 
     return configData.facilities.filter(facility => facility.campus_id === formData.locationId);
   };
 
-  const handlePersonChange = (index: number, field: string, value: string) => {
+  const { suggestions, loading: suggestionLoading, noMatch, clearSuggestions } = useIncidentCategorySuggestion(
+    formData.description ?? '',
+    configData.categories,
+    configData.subcategories,
+  );
+
+  const applySuggestion = (categoryId: string, subcategoryId: string | null) => {
+    setFormData(prev => ({ ...prev, categoryId, subcategoryId: subcategoryId ?? '' }));
+    clearSuggestions();
+  };
+
+  const handlePersonChange = (index: number, field: string, value: string, additionalFields?: Record<string, string>) => {
     const updatedPeople = [...peopleInvolved];
     if (field === 'role' && value !== updatedPeople[index].role) {
       // Clear name when role changes
       updatedPeople[index] = { ...updatedPeople[index], [field]: value as 'Student' | 'Staff' | 'Other', name: '' };
     } else {
+      // Update the main field
       updatedPeople[index] = { ...updatedPeople[index], [field]: value };
+      // If additional fields are provided, update them atomically
+      if (additionalFields) {
+        Object.entries(additionalFields).forEach(([key, val]) => {
+          updatedPeople[index] = { ...updatedPeople[index], [key]: val };
+        });
+      }
     }
     setPeopleInvolved(updatedPeople);
   };
 
   const handleAddPerson = () => {
-    setPeopleInvolved([...peopleInvolved, { name: '', role: 'Student', notes: '' }]);
+    setPeopleInvolved([...peopleInvolved, { name: '', role: '', notes: '' }]);
   };
 
   const handleRemovePerson = (index: number) => {
@@ -188,6 +228,38 @@ const EditIncidentForm: React.FC<EditIncidentFormProps> = ({ incidentData }) => 
       
       // Prepare updates - convert Person[] to Json for Supabase
       const filteredPeople = peopleInvolved.filter(p => p.name.trim() !== '');
+
+      console.log(filteredPeople,"filteredPeople");
+      
+      // ========== VALIDATE EXTERNAL STUDENTS BEFORE INCIDENT UPDATE ==========
+      // Filter external students from filteredPeople
+      const externalStudents = (filteredPeople as ExternalPerson[]).filter((person) =>
+        person.role === 'Student' && (person.is_external === true)
+      );
+
+      // Validate external students before updating incident
+      if (externalStudents.length > 0) {
+        console.log(`Validating ${externalStudents.length} external student(s) before incident update...`);
+
+        for (const externalStudent of externalStudents) {
+          const externalStudentId = externalStudent.external_student_id || externalStudent.id;
+          const externalClientId = externalStudent.external_client_id;
+
+          if (!externalStudentId) {
+            console.error('Validation failed: external_student_id is missing for external student:', externalStudent);
+            toast.error(`External student "${externalStudent.name}" is missing required information (external_student_id). Please reselect the student.`);
+            throw new Error(`External student "${externalStudent.name}" is missing external_student_id`);
+          }
+
+          if (!externalClientId) {
+            console.error('Validation failed: external_client_id is missing for external student:', externalStudent);
+            toast.error(`External student "${externalStudent.name}" is missing required information (external_client_id). Please reselect the student.`);
+            throw new Error(`External student "${externalStudent.name}" is missing external_client_id`);
+          }
+        }
+
+        console.log('All external students validated successfully');
+      }
       
       const updates = {
         type_id: formData.typeId,
@@ -199,16 +271,38 @@ const EditIncidentForm: React.FC<EditIncidentFormProps> = ({ incidentData }) => 
         facility_id: formData.facilityId,
         priority_id: formData.priorityId,
         assigned_to: formData.owner || null,
-        people_involved: filteredPeople as any, // Cast to any to satisfy Json type
-        updated_at: new Date().toISOString()
+        people_involved: filteredPeople as unknown as Json,
       };
+
+      // People involved always includes an externalStudents field (even when
+      // empty) so the edge function reconciles stale incident_external_students
+      // links whenever people involved could have changed.
+      const externalStudentsPayload = externalStudents.map((student) => ({
+        external_student_id: student.external_student_id || student.id,
+        external_client_id: student.external_client_id ?? null,
+        name: student.name,
+        student_id: (student as Record<string, unknown>).student_id ?? null,
+        gender: (student as Record<string, unknown>).gender ?? null,
+        email: (student as Record<string, unknown>).email ?? null,
+        status: (student as Record<string, unknown>).status ?? null,
+        grade_id: (student as Record<string, unknown>).grade_id ?? null,
+        section_id: (student as Record<string, unknown>).section_id ?? null,
+        grades: (student as Record<string, unknown>).grades ?? null,
+        sections: (student as Record<string, unknown>).sections ?? null,
+        client_id: (student as Record<string, unknown>).client_id ?? null,
+      }));
 
       console.log('Updating incident:', { incidentId: id, updates });
 
-      const { error } = await supabase
-        .from('incidents')
-        .update(updates)
-        .eq('id', id);
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) {
+        throw new Error('You must be logged in to edit incidents');
+      }
+
+      const { data: updateResult, error } = await supabase.functions.invoke('update-incident', {
+        body: { incidentId: id, updates, externalStudents: externalStudentsPayload },
+        headers: { Authorization: `Bearer ${session.access_token}` },
+      });
 
       if (error) {
         console.error('Error updating incident:', error);
@@ -216,7 +310,12 @@ const EditIncidentForm: React.FC<EditIncidentFormProps> = ({ incidentData }) => 
       }
 
       console.log('Incident updated successfully');
-      
+
+      const externalStudentFailures: string[] = updateResult?.externalStudentFailures || [];
+      for (const failedName of externalStudentFailures) {
+        toast.warning(`Failed to save external student "${failedName}"`);
+      }
+
       // Handle notifications for updates and reassignments
       try {
         console.log('=== STARTING NOTIFICATION LOGIC ===');
@@ -224,18 +323,11 @@ const EditIncidentForm: React.FC<EditIncidentFormProps> = ({ incidentData }) => 
         console.log('Form data owner (assigned_to):', formData.owner);
         console.log('Original owner (ownerId):', incidentData.ownerId);
         
-        const { incidentNotificationService } = await import('@/services/notification/incidentNotificationService');
-        
-        // Get updater details
-        console.log('Fetching updater details for user ID:', user.id);
-        const { data: updater } = await supabase
-          .from('employees')
-          .select('id, email, first_name, last_name')
-          .eq('id', incidentData.created_by)
-          .limit(1)
-          .maybeSingle();
-        
-        console.log('Updater data:', updater);
+        // Get updater from already-loaded config employees (no extra DB call)
+        const updaterRaw = configEmployees.find((e: ConfigEmployee) => e.id === incidentData.created_by);
+        const updater = updaterRaw
+          ? { id: updaterRaw.id, email: updaterRaw.email, first_name: updaterRaw.first_name, last_name: updaterRaw.last_name }
+          : null;
 
         if (updater) {
           const incidentForNotification = {
@@ -257,14 +349,12 @@ const EditIncidentForm: React.FC<EditIncidentFormProps> = ({ incidentData }) => 
           });
           
           if (wasReassigned) {
-            // Send assignment notification to new assignee
+            // Get new assignee from already-loaded config employees (no extra DB call)
             console.log('=== INCIDENT WAS REASSIGNED ===');
-            console.log('Sending assignment notification to new assignee:', formData.owner);
-            const { data: newAssignee } = await supabase
-              .from('employees')
-              .select('id, email, first_name, last_name')
-              .eq('id', formData.owner)
-              .single();
+            const newAssigneeRaw = configEmployees.find((e: ConfigEmployee) => e.id === formData.owner);
+            const newAssignee = newAssigneeRaw
+              ? { id: newAssigneeRaw.id, email: newAssigneeRaw.email, first_name: newAssigneeRaw.first_name, last_name: newAssigneeRaw.last_name }
+              : null;
 
             if (newAssignee) {
               await incidentNotificationService.queueIncidentAssignedNotification(
@@ -278,17 +368,14 @@ const EditIncidentForm: React.FC<EditIncidentFormProps> = ({ incidentData }) => 
 
           // Send update notification to current assignee (if different from updater)
 
-          let ownerOfIncident = incidentData.created_by == employeeData.id
+          const ownerOfIncident = incidentData.created_by == employeeData.id
         
           if (ownerOfIncident && formData.owner && formData.owner !== updater.id && !wasReassigned) {
             console.log('=== SENDING UPDATE NOTIFICATION ===');
-            const { data: assignee } = await supabase
-              .from('employees')
-              .select('id, email, first_name, last_name')
-              .eq('id', formData.owner)
-              .single();
-
-            console.log('Assignee data for update notification:', assignee);
+            const assigneeRaw = configEmployees.find((e: ConfigEmployee) => e.id === formData.owner);
+            const assignee = assigneeRaw
+              ? { id: assigneeRaw.id, email: assigneeRaw.email, first_name: assigneeRaw.first_name, last_name: assigneeRaw.last_name }
+              : null;
 
             if (assignee) {
               console.log('Calling queueIncidentUpdatedNotification...');
@@ -296,7 +383,8 @@ const EditIncidentForm: React.FC<EditIncidentFormProps> = ({ incidentData }) => 
                 incidentForNotification,
                 updater,
                 'Incident details have been updated',
-                employeeData
+                employeeData,
+                assignee
               );
               console.log('Update notification result:', result);
             } else {
@@ -312,38 +400,113 @@ const EditIncidentForm: React.FC<EditIncidentFormProps> = ({ incidentData }) => 
       }
       
       toast.success("Incident updated successfully");
-      
+
+      // Clear the cached incidents list so any view relying on it (e.g. the
+      // Dashboard's "Students Involved" list) reflects this update immediately.
+      incidentDataService.clearCache(clientId, employeeData?.id);
+
       // Navigate to incidents list instead of incident detail
       navigate('/incidents');
-    } catch (error: any) {
+    } catch (error) {
       console.error('Error updating incident:', error);
-      toast.error(error.message || "An error occurred while updating the incident");
+      toast.error(error instanceof Error ? error.message : "An error occurred while updating the incident");
     } finally {
       setIsSubmitting(false);
     }
   };
 
   const handleCancel = () => {
-    navigate(`/incident/${id}`);
+    navigate('/incidents');
   };
 
   if (configLoading) {
     return (
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="text-center py-8">Loading form configuration...</div>
+        <Loader text="Loading form configuration..." />
       </div>
     );
   }
-
-  // Create empty arrays for students and employees - they will be fetched inside the component
-  const students: Student[] = [];
-  const employees: UserBasicInfo[] = [];
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
       <form onSubmit={handleSubmit} className="w-full">
         <Card className="bg-white shadow-sm border border-gray-200">
           <CardContent className="space-y-6 p-6">
+            {/* Description */}
+            <div className="space-y-2">
+              <Label htmlFor="description" className="text-sm font-medium text-gray-700">
+                Description <span className="text-red-500">*</span>
+              </Label>
+              <TextareaWithVoice
+                name="description"
+                value={formData.description}
+                onChange={handleChange}
+                placeholder="Describe what happened..."
+                className="min-h-[120px] bg-white border-gray-300"
+                required
+                maxLength={DESCRIPTION_MAX_LENGTH}
+              />
+              <p className="text-xs text-gray-500 text-right">
+                {(formData.description ?? '').length}/{DESCRIPTION_MAX_LENGTH} characters
+              </p>
+            </div>
+
+            {/* AI Suggestions */}
+            {suggestionLoading && (
+              <div className="flex items-center gap-2 text-sm text-blue-600 bg-blue-50 border border-blue-200 rounded-lg px-4 py-3">
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                <span>Analysing description to suggest category...</span>
+              </div>
+            )}
+            {!suggestionLoading && suggestions.length > 0 && (
+              <div className="bg-blue-50 border border-blue-200 rounded-lg px-4 py-3 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2 text-sm font-medium text-blue-700">
+                    <Sparkles className="w-4 h-4 shrink-0" />
+                    <span>AI Suggested Categories</span>
+                    <span className="text-xs font-normal text-blue-500">— click to apply</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={clearSuggestions}
+                    className="text-gray-400 hover:text-gray-600"
+                    aria-label="Dismiss suggestions"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="flex flex-col gap-2">
+                  {suggestions.map((s, i) => (
+                    <button
+                      key={s.categoryId}
+                      type="button"
+                      onClick={() => applySuggestion(s.categoryId, s.subcategoryId)}
+                      className={`flex items-center gap-2 w-full text-left text-sm rounded-lg px-3 py-2 border transition-colors
+                        ${i === 0
+                          ? 'bg-white border-blue-400 text-blue-800 hover:bg-blue-100 font-medium'
+                          : 'bg-white border-blue-200 text-blue-700 hover:bg-blue-50'
+                        }`}
+                    >
+                      <span className="text-xs text-blue-400 font-normal w-4 shrink-0">#{s.rank}</span>
+                      <span>{s.categoryName}</span>
+                      {s.subcategoryName && (
+                        <>
+                          <ChevronRight className="w-3 h-3 text-blue-400 shrink-0" />
+                          <span className="text-blue-600">{s.subcategoryName}</span>
+                        </>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {!suggestionLoading && noMatch && (
+              <div className="flex items-start gap-2 text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-4 py-3">
+                <span className="shrink-0 mt-0.5">ℹ️</span>
+                <span>No matching category or subcategory found for this description. Please select them manually from the dropdowns below.</span>
+              </div>
+            )}
+
             {/* First Row - Report Type, Category, Subcategory */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
               <div className="space-y-2">
@@ -384,9 +547,9 @@ const EditIncidentForm: React.FC<EditIncidentFormProps> = ({ incidentData }) => 
 
               <div className="space-y-2">
                 <Label htmlFor="subcategory" className="text-sm font-medium text-gray-700">
-                  Subcategory
+                  Subcategory <span className="text-red-500">*</span>
                 </Label>
-                <Select value={formData.subcategoryId} onValueChange={(value) => handleSelectChange('subcategoryId', value)}>
+                <Select key={formData.categoryId} value={formData.subcategoryId} onValueChange={(value) => handleSelectChange('subcategoryId', value)} required>
                   <SelectTrigger className="h-11 bg-white border-gray-300">
                     <SelectValue placeholder="Select subcategory" />
                   </SelectTrigger>
@@ -423,9 +586,9 @@ const EditIncidentForm: React.FC<EditIncidentFormProps> = ({ incidentData }) => 
 
               <div className="space-y-2">
                 <Label htmlFor="facility" className="text-sm font-medium text-gray-700">
-                  Facility
+                  Facility <span className="text-red-500">*</span>
                 </Label>
-                <Select value={formData.facilityId} onValueChange={(value) => handleSelectChange('facilityId', value)}>
+                <Select value={formData.facilityId} onValueChange={(value) => handleSelectChange('facilityId', value)} required>
                   <SelectTrigger className="h-11 bg-white border-gray-300">
                     <SelectValue placeholder="Select facility" />
                   </SelectTrigger>
@@ -484,40 +647,42 @@ const EditIncidentForm: React.FC<EditIncidentFormProps> = ({ incidentData }) => 
                   name="time"
                   value={formData.time}
                   onChange={handleChange}
+                  max={
+                      formData.date === new Date().toISOString().substring(0, 10)
+                        ? (() => {
+                            const now = new Date();
+                            const pad = (n) => n.toString().padStart(2, "0");
+                            return `${pad(now.getHours())}:${pad(now.getMinutes())}`; 
+                          })()
+                        : undefined
+                  }
                   className="h-11 bg-white border-gray-300"
                   required
                 />
               </div>
             </div>
 
-            {/* Description */}
-            <div className="space-y-2">
-              <Label htmlFor="description" className="text-sm font-medium text-gray-700">
-                Description <span className="text-red-500">*</span>
-              </Label>
-              <Textarea
-                name="description"
-                value={formData.description}
-                onChange={handleChange}
-                placeholder="Describe what happened..."
-                className="min-h-[120px] bg-white border-gray-300"
-                required
-              />
-            </div>
-
             {/* Assign To - Using the AssignmentSection component */}
             <AssignmentSection
               owner={formData.owner}
               onSelectChange={handleSelectChange}
+              employees={mappedEmployees}
             />
 
             {/* Supporting Files Section */}
             <div className="space-y-4">
               <Label className="text-sm font-medium text-gray-700">Supporting Files</Label>
-              <DragDropFileUpload
+              <ReusableFileUploader
                 onFilesChange={handleFilesChange}
+                onValidationChange={setHasAttachmentError}
                 initialFiles={supportingFiles}
                 maxFiles={5}
+                maxSize={10}
+                maxTotalSize={50}
+                reservedSize={existingDocumentsSize}
+                reservedCount={documents.length}
+                allowedTypes={['application/pdf', 'image/jpeg', 'image/jpg', 'image/png']}
+                accept=".pdf,.jpg,.jpeg,.png"
                 className="w-full"
               />
               
@@ -563,7 +728,7 @@ const EditIncidentForm: React.FC<EditIncidentFormProps> = ({ incidentData }) => 
               onAddPerson={handleAddPerson}
               onRemovePerson={handleRemovePerson}
               students={students}
-              employees={employees}
+              employees={mappedEmployees}
             />
           </CardContent>
 
@@ -577,9 +742,9 @@ const EditIncidentForm: React.FC<EditIncidentFormProps> = ({ incidentData }) => 
             >
               Cancel
             </Button>
-            <Button 
-              type="submit" 
-              disabled={isSubmitting}
+            <Button
+              type="submit"
+              disabled={isSubmitting || hasAttachmentError}
               className="px-6 bg-blue-600 hover:bg-blue-700"
             >
               {isSubmitting ? "Saving..." : "Save Changes"}

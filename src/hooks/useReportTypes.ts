@@ -1,20 +1,21 @@
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { reportTypeService, ReportTypeItem } from '@/services/incident/reportTypeService';
+import { useAuth } from '@/contexts/auth/useAuth';
 
-export function useReportTypes() {
+export function useReportTypes(clientTypeId?: string) {
   const [reportTypes, setReportTypes] = useState<ReportTypeItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
-  const fetchReportTypes = async (activeOnly: boolean = false) => {
+  const { employeeData, user } = useAuth();
+  const clientId = employeeData?.clientId || user?.clientId;
+
+  const fetchReportTypes = useCallback(async (activeOnly: boolean = false) => {
     try {
       setLoading(true);
       setError(null);
-      
-      // RLS handles client filtering automatically - no need for manual client checks
-      const types = await reportTypeService.getReportTypes(activeOnly);
-      
+      const types = await reportTypeService.getReportTypes(activeOnly, clientTypeId, clientId);
       // Sort active report types to the top
       const sortedTypes = (types || []).sort((a, b) => {
         // Active items first
@@ -23,20 +24,20 @@ export function useReportTypes() {
         // Then sort by name alphabetically
         return a.name.localeCompare(b.name);
       });
-      
+
       setReportTypes(sortedTypes);
-    } catch (err: any) {
+    } catch (err) {
       console.error("Error fetching report types:", err);
-      setError(err.message);
+      setError(err instanceof Error ? err.message : String(err));
       setReportTypes([]);
     } finally {
       setLoading(false);
     }
-  };
+  }, [clientTypeId, clientId]);
 
   useEffect(() => {
     fetchReportTypes();
-  }, []);
+  }, [fetchReportTypes]);
 
   return {
     reportTypes,
@@ -52,30 +53,29 @@ export function useActiveReportTypes() {
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
-  const fetchReportTypes = async () => {
+  const { employeeData, user } = useAuth();
+  const clientTypeId = employeeData?.clientType?.id ?? user?.clientType?.id ?? undefined;
+  const clientId = employeeData?.clientId || user?.clientId;
+
+  const fetchReportTypes = useCallback(async () => {
     try {
       setLoading(true);
       setError(null);
-      
-      // RLS handles client filtering automatically - no need for manual client checks
-      const types = await reportTypeService.getReportTypes(true); // Only active
-      
-      // Sort by name alphabetically for active report types
+      const types = await reportTypeService.getReportTypes(true, clientTypeId, clientId);
       const sortedTypes = (types || []).sort((a, b) => a.name.localeCompare(b.name));
-      
       setReportTypes(sortedTypes);
-    } catch (err: any) {
+    } catch (err) {
       console.error("Error fetching active report types:", err);
-      setError(err.message);
+      setError(err instanceof Error ? err.message : String(err));
       setReportTypes([]);
     } finally {
       setLoading(false);
     }
-  };
+  }, [clientTypeId, clientId]);
 
   useEffect(() => {
     fetchReportTypes();
-  }, []);
+  }, [fetchReportTypes]);
 
   return {
     reportTypes,

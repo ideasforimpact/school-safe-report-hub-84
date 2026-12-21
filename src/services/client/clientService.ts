@@ -1,6 +1,10 @@
 
 import { Client } from '@/contexts/ClientContext';
-import { toast } from "@/components/ui/sonner";
+import { toast } from "sonner";
+import { supabase } from '@/integrations/supabase/client';
+import { mapDbClientToClient, ClientRecord } from '@/types/clientTypes';
+
+export type ClientStatusFilter = 'active' | 'inactive' | 'all';
 
 /**
  * Add a new client
@@ -93,4 +97,77 @@ export const getClientsFromStorage = (): Client[] => {
  */
 export const saveClientsToStorage = (clients: Client[]): void => {
   localStorage.setItem('clients', JSON.stringify(clients));
+};
+
+/**
+ * Fetch all client names from the database
+ */
+export const fetchClientNames = async () => {
+  try {
+    const { data, error } = await supabase
+      .from('clients')
+      .select(`
+        id,
+        name,
+        client_integration (
+          is_linked,
+          target_client_id,
+          target_client_name
+        )
+      `)
+      .order('name', { ascending: true });
+
+    if (error) throw error;
+    return data ?? [];
+  } catch (error) {
+    console.error('Error in fetchClientNames:', error);
+    throw error;
+  }
+};
+
+export interface FetchClientsPageParams {
+  page: number;
+  pageSize: number;
+  search?: string;
+  status?: ClientStatusFilter;
+}
+
+export interface FetchClientsPageResult {
+  clients: Client[];
+  total: number;
+}
+
+// Filtering/paging happen in the edge function so the full client table is never pulled to the browser.
+export const fetchClientsPage = async ({
+  page,
+  pageSize,
+  search,
+  status = 'active',
+}: FetchClientsPageParams): Promise<FetchClientsPageResult> => {
+  const { data: response, error } = await supabase.functions.invoke('backoffice-client-management', {
+    // Only this caller needs super admin emails / incidents-lock data
+    // (for the Edit Client dialog), so it's the only one that opts in —
+    // other callers of this same action (ClientContext, BasicInfoTab's
+    // head-office mapping dropdown) don't pay for those extra joins.
+    body: { action: 'fetch-clients', page, pageSize, search, status, includeSuperAdminData: true },
+  });
+
+  if (error) throw error;
+
+  const rows: Array<ClientRecord & {
+    incident_recommended_actions_enabled?: boolean;
+    super_admin_email?: string | null;
+    secondary_super_admin_emails?: string[];
+    has_incidents?: boolean;
+  }> = Array.isArray(response?.data) ? response.data : [];
+  const clients: Client[] = rows.map((dbClient) => ({
+    ...mapDbClientToClient(dbClient),
+    clientTypeId: dbClient.client_type_id,
+    incidentRecommendedActionsEnabled: dbClient.incident_recommended_actions_enabled !== false,
+    superAdminEmail: dbClient.super_admin_email || undefined,
+    secondarySuperAdminEmails: dbClient.secondary_super_admin_emails || [],
+    hasIncidents: dbClient.has_incidents === true,
+  }));
+
+  return { clients, total: typeof response?.total === 'number' ? response.total : clients.length };
 };

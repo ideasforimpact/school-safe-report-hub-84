@@ -25,12 +25,14 @@ import {
 import { Plus, Pencil, Trash2, Loader2 } from 'lucide-react';
 import { EditDialog } from './EditDialog';
 import { CategoryItem } from '@/services/incident/categoryService';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 
 interface CategoryTabProps {
   categories: CategoryItem[];
   addCategory: (name: string) => void;
   updateCategory: (id: string, name: string) => void;
   deleteCategory: (id: string) => Promise<void>;
+  canCreate?: boolean;
 }
 
 // Validation: allow any characters, up to 50 characters
@@ -43,7 +45,8 @@ export const CategoryTab = ({
   categories, 
   addCategory, 
   updateCategory, 
-  deleteCategory 
+  deleteCategory,
+  canCreate = true,
 }: CategoryTabProps) => {
   const [newCategory, setNewCategory] = useState('');
   const [editingCategory, setEditingCategory] = useState<{id: string, name: string} | null>(null);
@@ -75,9 +78,9 @@ export const CategoryTab = ({
       setIsAdding(true);
       await addCategory(newCategory.trim());
       setNewCategory('');
-    } catch (error: any) {
+    } catch (error) {
       console.error('Error in handleCategoryAdd:', error);
-      setError(error.message || 'Failed to add category');
+      setError(error instanceof Error ? error.message : 'Failed to add category');
     } finally {
       setIsAdding(false);
     }
@@ -105,10 +108,10 @@ export const CategoryTab = ({
         console.log('Component: Delete completed successfully');
         setIsDeleteDialogOpen(false);
         setCategoryToDelete(null);
-      } catch (error: any) {
+      } catch (error) {
         console.error('Component: Error in confirmCategoryDelete:', error);
         // Show the specific error message to the user
-        setDeleteError(error.message || 'Failed to delete category');
+        setDeleteError(error instanceof Error ? error.message : 'Failed to delete category');
         // Don't close the dialog on error - let user see the error message
       } finally {
         setIsDeleting(false);
@@ -129,6 +132,7 @@ export const CategoryTab = ({
       id: category.id,
       name: category.name
     });
+    setError(null); // Clear any stale error (e.g. from a failed add) before opening
     setIsEditDialogOpen(true);
   };
 
@@ -145,9 +149,9 @@ export const CategoryTab = ({
         console.log("Updating category:", editingCategory.id, "with name:", updatedName.trim());
         await updateCategory(editingCategory.id, updatedName.trim());
         handleEditClose();
-      } catch (error: any) {
+      } catch (error) {
         console.error('Error in handleEditSave:', error);
-        setError(error.message || 'Failed to update category');
+        setError(error instanceof Error ? error.message : 'Failed to update category');
       } finally {
         setIsUpdating(false);
       }
@@ -167,6 +171,7 @@ export const CategoryTab = ({
         <CardDescription>Manage available incident categories</CardDescription>
       </CardHeader>
       <CardContent>
+        {canCreate && (
         <form onSubmit={handleCategoryAdd} className="flex gap-4 mb-6">
           <Input
             placeholder="New category name"
@@ -192,6 +197,7 @@ export const CategoryTab = ({
             )}
           </Button>
         </form>
+        )}
         
         <Table>
           <TableHeader>
@@ -221,6 +227,7 @@ export const CategoryTab = ({
                 <TableRow key={category.id}>
                   <TableCell>{category.name}</TableCell>
                   <TableCell>
+                    {canCreate && (
                     <div className="flex gap-2">
                       <Button 
                         variant="ghost" 
@@ -231,16 +238,46 @@ export const CategoryTab = ({
                         <Pencil className="h-4 w-4" />
                       </Button>
                       
-                      <Button 
-                        variant="ghost" 
-                        size="icon" 
-                        onClick={() => handleCategoryDelete(category)}
-                        className="text-red-600 hover:text-red-700 hover:bg-red-50"
-                        disabled={isRefreshing}
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
+                      {category.is_used_by_incident ? (
+                        <TooltipProvider>
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <span className="inline-flex">
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  disabled
+                                  aria-disabled="true"
+                                  onClick={(e) => {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                  }}
+                                  className="text-red-400 hover:text-red-400 hover:bg-transparent cursor-not-allowed opacity-60"
+                                >
+                                  <Trash2 className="h-4 w-4" />
+                                </Button>
+                              </span>
+                            </TooltipTrigger>
+                            <TooltipContent side="left" align="center" sideOffset={8} className="max-w-xs whitespace-normal text-left">
+                              <p className="text-xs leading-snug text-left">
+                                This category is linked to one or more incidents and cannot be deleted
+                              </p>
+                            </TooltipContent>
+                          </Tooltip>
+                        </TooltipProvider>
+                      ) : (
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          onClick={() => handleCategoryDelete(category)}
+                          className="text-red-600 hover:text-red-700 hover:bg-red-50"
+                          disabled={isRefreshing}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      )}
                     </div>
+                    )}
                   </TableCell>
                 </TableRow>
               ))
@@ -249,7 +286,7 @@ export const CategoryTab = ({
         </Table>
 
         {/* Edit Dialog */}
-        {editingCategory && (
+        {editingCategory && canCreate && (
           <EditDialog
             title="Edit Category"
             description="Update the category name below"
@@ -277,7 +314,7 @@ export const CategoryTab = ({
         )}
 
         {/* Delete Confirmation Dialog */}
-        <AlertDialog open={isDeleteDialogOpen} onOpenChange={setIsDeleteDialogOpen}>
+        <AlertDialog open={isDeleteDialogOpen && canCreate} onOpenChange={setIsDeleteDialogOpen}>
           <AlertDialogContent>
             <AlertDialogHeader>
               <AlertDialogTitle>Delete Category</AlertDialogTitle>

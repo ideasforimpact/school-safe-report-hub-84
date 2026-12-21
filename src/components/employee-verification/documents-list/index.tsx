@@ -9,15 +9,18 @@ import VerificationDialog from './VerificationDialog';
 import { supabase } from '@/integrations/supabase/client';
 import ManualConsentDialog from '../common/ManualConsentDialog';
 import { useAuth } from '@/contexts/auth';
+import GovernmentVerificationPopup, { GovernmentDocumentType } from '../document-card/GovernmentVerificationPopup';
+import { normalizeApiData } from '@/lib/governmentNormalizer';
 interface DocumentsListProps {
   employeeId: string;
   employeeName?: string;
   documents: VerificationDocument[];
-  onAddDocument: () => void;
+  onAddDocument?: () => void;
   initialLoadComplete: boolean;
   onDocumentAction?: () => void;
   isVerificationLoading?: boolean;
   setIsVerificationLoading?: (loading: boolean) => void;
+  isReadOnly?: boolean;
 }
 
 const DocumentsList: React.FC<DocumentsListProps> = ({
@@ -28,7 +31,8 @@ const DocumentsList: React.FC<DocumentsListProps> = ({
   initialLoadComplete,
   onDocumentAction,
   isVerificationLoading = false,
-  setIsVerificationLoading
+  setIsVerificationLoading,
+  isReadOnly = false
 }) => {
   const { verifyDocument, employees } = useEmployeeVerification();
   const { toast } = useToast();
@@ -39,6 +43,11 @@ const DocumentsList: React.FC<DocumentsListProps> = ({
   const [isManualConsentOpen, setIsManualConsentOpen] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [consentSuccess, setConsentSuccess] = useState<null | 'verified' | 'rejected'>(null);
+  const [isViewMode, setIsViewMode] = useState(false);
+  const [govPopupOpen, setGovPopupOpen] = useState(false);
+  const [selectedGovType, setSelectedGovType] =
+    useState<GovernmentDocumentType>("aadhar");
+  const [selectedGovData, setSelectedGovData] = useState<Record<string, unknown> | null>(null);
   const handleViewDocument = (documentImage: string) => {
     if (!documentImage) {
       toast({
@@ -69,10 +78,10 @@ const DocumentsList: React.FC<DocumentsListProps> = ({
       toast({
         title: "Error",
         description: "Failed to open document. Please try again.",
-        variant: "destructive",
-      });
-    }
-  };
+          variant: "destructive",
+        });
+      }
+    };
 
   const handleDownloadDocument = (documentImage: string) => {
     if (!documentImage) {
@@ -111,12 +120,55 @@ const DocumentsList: React.FC<DocumentsListProps> = ({
   };
 
   const handleVerifyDocument = (documentId: string) => {
+    if (isReadOnly) return;
     setSelectedDocumentId(documentId);
+    setIsViewMode(false);
     setQuickStartMethod(null);
     setIsVerificationDialogOpen(true);
   };
 
+  const handleViewGovernment = (doc: VerificationDocument) => {
+    const docType = doc.documentTypeName?.toLowerCase();
+
+    // Preferred source: employee_verification_audit_log.latest_success_log, populated
+    // by the quickekyc/surepass providers (PAN, Voter ID, Driving License, Aadhaar).
+    const successLog = doc.latestSuccessLog;
+    const isLatestLogSuccessful =
+      !!successLog?.response &&
+      (successLog.response.success === true || successLog.response.status_code === 200);
+
+    let governmentData: unknown;
+    if (isLatestLogSuccessful) {
+      governmentData = successLog.response.data;
+    } else {
+      // Fallback for document types not yet written to employee_verification_audit_log
+      // (e.g. bank account verification).
+      const logs = doc.employee_docs_log || [];
+      const govLog = logs.find(
+        (log) =>
+          log.action?.includes("verify") &&
+          log.response &&
+          (log.response.success === true || log.response.status_code === 200)
+      );
+      governmentData = govLog?.response?.data;
+    }
+
+    if (!governmentData) return;
+
+    const normalized = normalizeApiData(
+      governmentData,
+      docType as GovernmentDocumentType
+    );
+
+    setSelectedDocumentId(doc.id);
+    setSelectedGovType(docType as GovernmentDocumentType);
+    setSelectedGovData(normalized);
+    setIsViewMode(true);
+    setGovPopupOpen(true);
+  };
+
   const handleQuickVerify = (documentId: string, method: 'api' | 'manual') => {
+    if (isReadOnly) return;
     // console.log('DocumentsList - handleQuickVerify called with:', { documentId, method });
     setSelectedDocumentId(documentId);
     // console.log('DocumentsList - selectedDocumentId set to:', documentId);
@@ -130,6 +182,7 @@ const DocumentsList: React.FC<DocumentsListProps> = ({
   };
 
   const handleVerificationSubmit = async (method: 'api' | 'manual') => {
+    if (isReadOnly) return;
     if (!selectedDocumentId) return;
 
     const doc = documents.find(d => d.id === selectedDocumentId);
@@ -156,6 +209,7 @@ const DocumentsList: React.FC<DocumentsListProps> = ({
   };
 
   const handleRejectDocument = async () => {
+    if (isReadOnly) return;
     if (selectedDocumentId) {
       await verifyDocument(selectedDocumentId, 'failed', 'manual');
       setIsVerificationDialogOpen(false);
@@ -171,7 +225,7 @@ const DocumentsList: React.FC<DocumentsListProps> = ({
 
   const handleDialogClose = () => {
     setIsVerificationDialogOpen(false);
-    setSelectedDocumentId('');
+    // setSelectedDocumentId('');
     setQuickStartMethod(null);
   };
 
@@ -198,9 +252,10 @@ const DocumentsList: React.FC<DocumentsListProps> = ({
     }
   };
   const handleManualApprove = async (): Promise<void> => {
+    if (isReadOnly) return;
     if (!selectedDocumentId) return;
     const verifierId = employeeData?.id;
-    const clientId = employeeData?.clientId || null;
+    const clientId = employeeData?.clientId;
 
     if (!verifierId) {
       toast({
@@ -239,18 +294,19 @@ const DocumentsList: React.FC<DocumentsListProps> = ({
         setIsManualConsentOpen(false);
         setConsentSuccess(null);
       }, 900);
-    } catch (error: any) {
+    } catch (error) {
       console.error('Manual verification error:', error);
-      toast({ title: 'Verification Failed', description: error.message || 'Failed to verify document.', variant: 'destructive' });
+      toast({ title: 'Verification Failed', description: error instanceof Error ? error.message : 'Failed to verify document.', variant: 'destructive' });
     } finally {
       setIsProcessing(false);
     }
   };
 
   const handleManualReject = async (reason: string): Promise<void> => {
+    if (isReadOnly) return;
     if (!selectedDocumentId) return;
     const verifierId = employeeData?.id;
-    const clientId = employeeData?.clientId || null;
+    const clientId = employeeData?.clientId;
 
     if (!verifierId) {
       toast({
@@ -290,9 +346,9 @@ const DocumentsList: React.FC<DocumentsListProps> = ({
         setIsManualConsentOpen(false);
         setConsentSuccess(null);
       }, 900);
-    } catch (error: any) {
+    } catch (error) {
       console.error('Rejection error:', error);
-      toast({ title: 'Rejection Failed', description: error.message || 'Failed to reject document.', variant: 'destructive' });
+      toast({ title: 'Rejection Failed', description: error instanceof Error ? error.message : 'Failed to reject document.', variant: 'destructive' });
     } finally {
       setIsProcessing(false);
     }
@@ -352,13 +408,15 @@ const DocumentsList: React.FC<DocumentsListProps> = ({
           onViewDocument={handleViewDocument}
           onDownloadDocument={handleDownloadDocument}
           onVerifyDocument={handleVerifyDocument}
+          onViewGovernment={handleViewGovernment} 
           onDocumentAction={onDocumentAction}
           onQuickVerify={handleQuickVerify}
+          isReadOnly={isReadOnly}
         />
       </div>
       
       <VerificationDialog
-        open={isVerificationDialogOpen}
+        open={isVerificationDialogOpen && !isReadOnly}
         onOpenChange={handleDialogClose}
         onVerify={handleVerificationSubmit}
         onReject={handleRejectDocument}
@@ -371,10 +429,30 @@ const DocumentsList: React.FC<DocumentsListProps> = ({
         onDocumentAction={onDocumentAction}
         setIsVerificationLoading={setIsVerificationLoading}
         employeeName={employeeName}
+        onApiSuccess={(docType, apiResponse) => {
+
+          console.log("🟢 Raw API Response:", apiResponse);
+
+          // Edge functions usually wrap response inside .data
+          const rawGovernmentData =
+            apiResponse?.data?.data || apiResponse?.data || apiResponse;
+
+          const normalized = normalizeApiData(
+            rawGovernmentData,
+            docType as GovernmentDocumentType
+          );
+
+          console.log("🟢 Normalized Data:", normalized);
+
+          setSelectedGovType(docType as GovernmentDocumentType);
+          setSelectedGovData(normalized);
+          setIsViewMode(false);   
+          setGovPopupOpen(true);
+        }}
       />
 
       <ManualConsentDialog
-        open={isManualConsentOpen}
+        open={isManualConsentOpen && !isReadOnly}
         onOpenChange={(open) => {
           setIsManualConsentOpen(open);
           if (!open) setConsentSuccess(null);
@@ -385,6 +463,23 @@ const DocumentsList: React.FC<DocumentsListProps> = ({
         onReject={handleManualReject}
         isProcessing={isProcessing}
         successState={consentSuccess}
+      />
+
+      <GovernmentVerificationPopup
+        open={govPopupOpen}
+        onOpenChange={(open) => {
+          setGovPopupOpen(open);
+          if (!open) {
+            setSelectedGovData(null);
+            setSelectedDocumentId(''); 
+            setIsViewMode(false);   
+          }
+        }}
+        documentType={selectedGovType}
+        data={selectedGovData}
+        documentId={selectedDocumentId}
+        onVerificationUpdate={onDocumentAction}
+        isViewMode={isViewMode}
       />
     </>
   );

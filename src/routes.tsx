@@ -50,6 +50,7 @@ import ClientManagement from './pages/ClientManagement';
 import ModulesPage from './pages/backoffice/ModulesPage';
 import BackofficeSettings from './pages/backoffice/BackofficeSettings';
 import BackofficeAnalytics from './pages/backoffice/BackofficeAnalytics';
+import ClientApiCallsPage from './pages/backoffice/ClientApiCallsPage';
 import AssessmentTemplatesManagementPage from './pages/backoffice/AssessmentTemplatesManagementPage';
 import BackofficeEduSafeResourcesPage from './pages/backoffice/BackofficeEduSafeResourcesPage';
 import BackofficeImportConfiguration from './pages/backoffice/BackofficeImportConfiguration';
@@ -120,6 +121,11 @@ const AppRoutes = () => {
           <ClientManagement />
         </RouteGuard>
       } />
+      <Route path="/backoffice/clients/:clientId/api-calls" element={
+        <RouteGuard requireAuth={true} isBackoffice={true}>
+          <ClientApiCallsPage />
+        </RouteGuard>
+      } />
       <Route path="/backoffice/modules" element={
         <RouteGuard requireAuth={true} isBackoffice={true}>
           <ModulesPage />
@@ -130,7 +136,7 @@ const AppRoutes = () => {
           <BackofficeEmployeeVerificationPage />
         </RouteGuard>
       } />
-      <Route path="/backoffice/employee-verification/employee/:employeeId" element={
+      <Route path="/backoffice/verification/employee/:employeeId" element={
         <RouteGuard requireAuth={true} isBackoffice={true}>
           <BackofficeEmployeeDocumentsPage />
         </RouteGuard>

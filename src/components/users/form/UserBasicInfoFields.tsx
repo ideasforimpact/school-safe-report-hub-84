@@ -30,7 +30,7 @@ interface UserBasicInfoFieldsProps {
     employeeType?: EmployeeType;
     department?: DepartmentType;
     joiningDate?: string;
-    [key: string]: any;
+    [key: string]: unknown;
   }>>;
   isEditMode?: boolean;
 }
@@ -90,6 +90,7 @@ const UserBasicInfoFields = ({ formData, setFormData, isEditMode = false }: User
           value={formData.email}
           onChange={(e) => setFormData({...formData, email: e.target.value})}
           placeholder="Enter email"
+          maxLength={50}
         />
       </div>
 

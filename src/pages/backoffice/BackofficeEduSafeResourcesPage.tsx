@@ -1,6 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowLeft, Plus, Search, FileText, Download, Edit, Trash, Upload, X, Loader2 } from 'lucide-react';
+import { ArrowLeft, Plus, Search, Eye, Download, Edit, Trash, Upload, X, Loader2, FileText } from 'lucide-react';
+import ResourcePreviewDialog from '@/components/edusafe/ResourcePreviewDialog';
+import { EduSafeProvider } from '@/contexts/edusafe/EduSafeContext';
+import { EduSafeResource, ResourceCategory } from '@/types/eduSafeTypes';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -9,10 +12,12 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Textarea } from '@/components/ui/textarea';
+import { TextareaWithVoice } from '@/components/ui/textarea-with-voice';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 import Layout from '@/components/layout/Layout';
+import { EDUSAFE_DESCRIPTION_MAX_LENGTH, EDUSAFE_TAG_MAX_LENGTH, TITLE_MAX_LENGTH } from '@/components/constants';
+import { useRealTimeSubHook } from '@/hooks/useRealTimeSubHook';
 
 interface BackofficeEduSafeResource {
   id: string;
@@ -46,6 +51,7 @@ const BackofficeEduSafeResourcesPage: React.FC = () => {
   const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
   const [currentResource, setCurrentResource] = useState<BackofficeEduSafeResource | null>(null);
+  const [previewResource, setPreviewResource] = useState<EduSafeResource | null>(null);
   const [formData, setFormData] = useState({
     title: '',
     description: '',
@@ -63,8 +69,7 @@ const BackofficeEduSafeResourcesPage: React.FC = () => {
   // Function to validate title - only allow letters, numbers, spaces, and basic punctuation
   const validateTitle = (value: string) => {
     // Allow letters, numbers, spaces, hyphens, and apostrophes
-    const validTitleRegex = /^[a-zA-Z0-9\s\-'()]+$/;
-    
+    const validTitleRegex = /^[a-zA-Z0-9][a-zA-Z0-9\s\-'()]*$/;
     if (!validTitleRegex.test(value)) {
       return 'Title can only contain letters, numbers, spaces, hyphens, and apostrophes';
     }
@@ -292,9 +297,28 @@ const BackofficeEduSafeResourcesPage: React.FC = () => {
       toast.error('No document available to view');
       return;
     }
-    
-    // Open the document in a new tab
-    window.open(resource.document_url, '_blank', 'noopener,noreferrer');
+    const eduSafeResource: EduSafeResource = {
+      id: resource.id,
+      title: resource.title,
+      description: resource.description || '',
+      category: resource.category as ResourceCategory,
+      tags: Array.isArray(resource.tags) ? resource.tags : [],
+      uploadDate: resource.created_at,
+      uploaderId: resource.uploaded_by || '',
+      uploaderName: 'EduSafe Team',
+      ownerType: 'saas',
+      clientId: resource.client_type_id,
+      resourceType: 'Global Resource',
+      document_url: resource.document_url,
+      file: {
+        id: `file-${resource.id}`,
+        name: resource.document_url.split('/').pop() || resource.title,
+        type: 'application/pdf',
+        size: (resource as BackofficeEduSafeResource & { file_size?: number }).file_size || 0,
+        base64: resource.document_url,
+      },
+    };
+    setPreviewResource(eduSafeResource);
   };
 
   const handleDownloadResource = async (resource: BackofficeEduSafeResource) => {
@@ -304,22 +328,37 @@ const BackofficeEduSafeResourcesPage: React.FC = () => {
     }
 
     try {
-      // Create a temporary anchor element to trigger download
+      let fileUrl = resource.document_url;
+      if (
+        fileUrl.startsWith('edusafe-resources/') ||
+        fileUrl.startsWith('/edusafe-resources/')
+      ) {
+        const base = (import.meta as ImportMeta & { env?: Record<string, string> }).env?.VITE_SUPABASE_PUBLIC_STORAGE_BASE_URL;
+        const normalizedBase = base.replace(/\/$/, '');
+        const normalizedPath = fileUrl.startsWith('/') ? fileUrl : `/${fileUrl}`;
+        fileUrl = `${normalizedBase}${normalizedPath}`;
+      }
+
+      const response = await fetch(fileUrl);
+      const blob = await response.blob();
+
+      // Create download URL
+      const blobUrl = window.URL.createObjectURL(blob);
+
       const link = document.createElement('a');
-      link.href = resource.document_url;
-      
-      // Extract filename from URL or use resource title
-      const urlParts = resource.document_url.split('/');
-      const filename = urlParts[urlParts.length - 1] || `${resource.title}.pdf`;
-      
+      link.href = blobUrl;
+
+      const filename =
+        resource.document_url.split('/').pop() || `${resource.title}.file`;
+
       link.download = filename;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      
-      // Append to body, click, and remove
+
       document.body.appendChild(link);
       link.click();
-      document.body.removeChild(link);
+
+      link.remove();
+      window.URL.revokeObjectURL(blobUrl);
+
     } catch (error) {
       console.error('Error downloading resource:', error);
       toast.error('Failed to download resource');
@@ -337,15 +376,34 @@ const BackofficeEduSafeResourcesPage: React.FC = () => {
     resource.category.toLowerCase().includes(searchTerm.toLowerCase())
   );
 
+useRealTimeSubHook({
+  channelName: 'backoffice-edusafe-resource',
+  table: 'backoffice_edusafe_resource',
+  events: '*',
+  enabled: true,
+  onPayload: (payload) => {
+    const { eventType, old } = payload;
+    if (
+      eventType === 'DELETE' &&
+      currentResource &&
+      old?.id === currentResource.id
+    ) {
+      setIsEditDialogOpen(false);
+      resetForm();
+      setCurrentResource(null);
+    }
+
+
+    fetchAllResources();
+  },
+});
+
+
   return (
     <Layout>
-      <div className="flex flex-col w-full p-[50px]">
+      <div className="flex flex-col w-full">
         <div className="flex items-center justify-between mb-6">
           <div className="flex items-center">
-            <Button variant="ghost" size="sm" onClick={() => navigate('/backoffice/dashboard')} className="mr-2">
-              <ArrowLeft className="h-4 w-4 mr-2" />
-              Back
-            </Button>
             <h1 className="text-2xl font-bold">EduSafe Resources Management</h1>
           </div>
         </div>
@@ -442,13 +500,13 @@ const BackofficeEduSafeResourcesPage: React.FC = () => {
                         </TableCell>
                         <TableCell className="text-right">
                           <div className="flex justify-end space-x-2">
-                            <Button 
-                              variant="ghost" 
+                            <Button
+                              variant="ghost"
                               size="sm"
                               onClick={() => handleViewResource(resource)}
                               title="View document"
                             >
-                              <FileText className="h-4 w-4" />
+                              <Eye className="h-4 w-4" />
                             </Button>
                             <Button 
                               variant="ghost" 
@@ -500,7 +558,7 @@ const BackofficeEduSafeResourcesPage: React.FC = () => {
             
             <div className="space-y-6 py-4">
               <div className="space-y-2">
-                <Label htmlFor="client-type">Client Type *</Label>
+                <Label htmlFor="client-type">Client Type <span className="text-red-500">*</span></Label>
                 <Select 
                   value={formData.client_type_id} 
                   onValueChange={(value) => setFormData({ ...formData, client_type_id: value })}
@@ -520,19 +578,24 @@ const BackofficeEduSafeResourcesPage: React.FC = () => {
               </div>
 
               <div className="space-y-2">
-                <Label htmlFor="title">Title *</Label>
+                <Label htmlFor="title">Title <span className="text-red-500">*</span></Label>
                 <Input
                   id="title"
                   value={formData.title}
                   onChange={(e) => {
                     const value = e.target.value;
+                    if (value.startsWith(' ')) return;
                     setFormData({ ...formData, title: value });
                     setTitleError(validateTitle(value));
                   }}
                   placeholder="Enter resource title"
                   required
+                  maxLength={TITLE_MAX_LENGTH}
                   disabled={uploadLoading}
                 />
+                <div className="text-xs text-gray-500 text-right">
+                  {formData.title.length}/{TITLE_MAX_LENGTH} characters
+                </div>
                 {titleError && (
                   <p className="text-xs text-red-500 mt-1">{titleError}</p>
                 )}
@@ -540,18 +603,26 @@ const BackofficeEduSafeResourcesPage: React.FC = () => {
               
               <div className="space-y-2">
                 <Label htmlFor="description">Description</Label>
-                <Textarea
+                <TextareaWithVoice
                   id="description"
                   value={formData.description}
-                  onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    if (value.startsWith(' ')) return;
+                    setFormData({ ...formData, description: value });
+                  }}
                   placeholder="Provide a brief description of this resource"
                   rows={3}
                   disabled={uploadLoading}
+                  maxLength={EDUSAFE_DESCRIPTION_MAX_LENGTH}
                 />
               </div>
-              
+              <div className="text-xs text-gray-500 text-right">
+                {formData.description.length}/{EDUSAFE_DESCRIPTION_MAX_LENGTH} characters
+              </div>
+
               <div className="space-y-2">
-                <Label htmlFor="category">Category *</Label>
+                <Label htmlFor="category">Category <span className="text-red-500">*</span></Label>
                 <Select 
                   value={formData.category} 
                   onValueChange={(value) => setFormData({ ...formData, category: value })}
@@ -579,6 +650,7 @@ const BackofficeEduSafeResourcesPage: React.FC = () => {
                       value={newTag}
                       onChange={(e) => {
                         const value = e.target.value;
+                        if (value.startsWith(' ')) return;
                         setNewTag(value);
                         setTagError(validateTag(value));
                       }}
@@ -586,6 +658,7 @@ const BackofficeEduSafeResourcesPage: React.FC = () => {
                       placeholder="Add a tag and press Enter"
                       className="flex-1"
                       disabled={uploadLoading}
+                      maxLength={EDUSAFE_TAG_MAX_LENGTH}
                     />
                     <Button 
                       type="button" 
@@ -594,6 +667,9 @@ const BackofficeEduSafeResourcesPage: React.FC = () => {
                     >
                       <Plus className="h-4 w-4" />
                     </Button>
+                  </div>
+                  <div className="text-xs text-gray-500 text-right">
+                    {newTag.length}/{EDUSAFE_TAG_MAX_LENGTH} characters
                   </div>
                   
                   {tagError && (
@@ -623,7 +699,7 @@ const BackofficeEduSafeResourcesPage: React.FC = () => {
               </div>
               
               <div className="space-y-2">
-                <Label htmlFor="file">File *</Label>
+                <Label htmlFor="file">File <span className="text-red-500">*</span></Label>
                 <Input
                   id="file"
                   type="file"
@@ -660,6 +736,7 @@ const BackofficeEduSafeResourcesPage: React.FC = () => {
         </Dialog>
 
         {/* Edit Resource Dialog */}
+      {isEditDialogOpen && currentResource && (
         <Dialog open={isEditDialogOpen} onOpenChange={(open) => {
           setIsEditDialogOpen(open);
           if (!open) {
@@ -679,7 +756,7 @@ const BackofficeEduSafeResourcesPage: React.FC = () => {
             
             <div className="space-y-6 py-4">
               <div className="space-y-2">
-                <Label htmlFor="edit-client-type">Client Type *</Label>
+                <Label htmlFor="edit-client-type">Client Type <span className="text-red-500">*</span></Label>
                 <Select 
                   value={formData.client_type_id} 
                   onValueChange={(value) => setFormData({ ...formData, client_type_id: value })}
@@ -699,19 +776,24 @@ const BackofficeEduSafeResourcesPage: React.FC = () => {
               </div>
 
               <div className="space-y-2">
-                <Label htmlFor="edit-title">Title *</Label>
+                <Label htmlFor="edit-title">Title <span className="text-red-500">*</span></Label>
                 <Input
                   id="edit-title"
                   value={formData.title}
                   onChange={(e) => {
                     const value = e.target.value;
+                    if (value.startsWith(' ')) return;
                     setFormData({ ...formData, title: value });
                     setTitleError(validateTitle(value));
                   }}
                   placeholder="Enter resource title"
                   required
+                  maxLength={TITLE_MAX_LENGTH}
                   disabled={updateLoading}
                 />
+                <div className="text-xs text-gray-500 text-right">
+                  {formData.title.length}/{TITLE_MAX_LENGTH} characters
+                </div>
                 {titleError && (
                   <p className="text-xs text-red-500 mt-1">{titleError}</p>
                 )}
@@ -719,18 +801,26 @@ const BackofficeEduSafeResourcesPage: React.FC = () => {
               
               <div className="space-y-2">
                 <Label htmlFor="edit-description">Description</Label>
-                <Textarea
+                <TextareaWithVoice
                   id="edit-description"
                   value={formData.description}
-                  onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    if (value.startsWith(' ')) return;
+                    setFormData({ ...formData, description: value });
+                  }}
                   placeholder="Provide a brief description of this resource"
                   rows={3}
                   disabled={updateLoading}
+                  maxLength={EDUSAFE_DESCRIPTION_MAX_LENGTH}
                 />
               </div>
+                <div className="text-xs text-gray-500 text-right">
+                  {formData.description.length}/{EDUSAFE_DESCRIPTION_MAX_LENGTH} characters
+                </div>
               
               <div className="space-y-2">
-                <Label htmlFor="edit-category">Category *</Label>
+                <Label htmlFor="edit-category">Category <span className="text-red-500">*</span></Label>
                 <Select 
                   value={formData.category} 
                   onValueChange={(value) => setFormData({ ...formData, category: value })}
@@ -758,6 +848,7 @@ const BackofficeEduSafeResourcesPage: React.FC = () => {
                       value={newTag}
                       onChange={(e) => {
                         const value = e.target.value;
+                        if (value.startsWith(' ')) return;
                         setNewTag(value);
                         setTagError(validateTag(value));
                       }}
@@ -765,6 +856,7 @@ const BackofficeEduSafeResourcesPage: React.FC = () => {
                       placeholder="Add a tag and press Enter"
                       className="flex-1"
                       disabled={updateLoading}
+                      maxLength={EDUSAFE_TAG_MAX_LENGTH}
                     />
                     <Button 
                       type="button" 
@@ -773,6 +865,9 @@ const BackofficeEduSafeResourcesPage: React.FC = () => {
                     >
                       <Plus className="h-4 w-4" />
                     </Button>
+                  </div>
+                  <div className="text-xs text-gray-500 text-right">
+                    {newTag.length}/{EDUSAFE_TAG_MAX_LENGTH} characters
                   </div>
                   
                   {tagError && (
@@ -879,6 +974,14 @@ const BackofficeEduSafeResourcesPage: React.FC = () => {
             </DialogFooter>
           </DialogContent>
         </Dialog>
+      )}
+      <EduSafeProvider skipInitialFetch>
+        <ResourcePreviewDialog
+          resource={previewResource}
+          open={!!previewResource}
+          onOpenChange={(open) => { if (!open) setPreviewResource(null); }}
+        />
+      </EduSafeProvider>
       </div>
     </Layout>
   );

@@ -1,6 +1,7 @@
 
 import { supabase } from '@/integrations/supabase/client';
 import { Employee } from '@/types/employeeVerification';
+import { isNumberOnlyGovIdType, maskDocumentNumberForType, maskIdFieldsDeep } from '@/lib/maskDocumentNumber';
 
 export interface BackofficeClient {
   id: string;
@@ -23,6 +24,7 @@ export interface EmployeeWithDocumentsSummary {
     total: number;
     verified: number;
     pending: number;
+    inProgress?: number;
     failed: number;
   };
 }
@@ -161,6 +163,7 @@ export const backofficeEmployeeService = {
           comments,
           document_number,
           verification_status,
+          api_verification_status,
           params,
           employee_docs_log,
           last_otp_generated,
@@ -180,6 +183,30 @@ export const backofficeEmployeeService = {
         console.error('Error fetching documents:', documentsError);
       }
 
+      const documentIds = ((documentsData as Array<Record<string, unknown>>) || []).map(doc => doc.id).filter(Boolean);
+      let auditByDocumentId = new Map<string, { both_fallback: boolean | null; latest_status_code: number | null }>();
+
+      if (documentIds.length > 0) {
+        const { data: auditData, error: auditError } = await supabase
+          .from('employee_verification_audit_log')
+          .select('document_id, both_fallback, latest_status_code')
+          .in('document_id', documentIds);
+
+        if (auditError) {
+          console.error('Error fetching employee verification audit logs:', auditError);
+        } else {
+          auditByDocumentId = new Map(
+            (auditData || []).map((row) => [
+              row.document_id,
+              {
+                both_fallback: row.both_fallback ?? null,
+                latest_status_code: row.latest_status_code ?? null
+              }
+            ])
+          );
+        }
+      }
+
       // Map employee data to the expected format
       const employee: Employee = {
         id: employeeData.id,
@@ -194,19 +221,19 @@ export const backofficeEmployeeService = {
         joiningDate: employeeData.joining_date || new Date().toISOString(),
         department: employeeData.department || '',
         position: employeeData.employee_type || '',
-        employeeType: (employeeData.employee_type as Employee['employeeType']) || 'permanent',
+        employeeType: (employeeData.employee_type as Employee['employeeType']) || '',
         status: employeeData.status === true,
         createdAt: employeeData.created_at || new Date().toISOString(),
         updatedAt: employeeData.updated_at || new Date().toISOString(),
         clientId: employeeData.client_id,
         isSuperAdmin: employeeData.is_super_admin,
-        documents: ((documentsData as any[]) || []).map(doc => {
+        documents: ((documentsData as Array<Record<string, unknown> & { document_type?: { name?: string }; document_status?: { name?: string }; employee_docs_log?: unknown[]; cron_log?: unknown[] }>) || []).map(doc => {
           let documentUrl = doc.document_url;
           
           // If document_url is a storage path, convert to full URL
           if (documentUrl && !documentUrl.startsWith('data:') && !documentUrl.startsWith('https://')) {
             {
-              const base = (import.meta as any).env?.VITE_SUPABASE_PUBLIC_STORAGE_BASE_URL || 'https://ybvxkiubnnixntghojyy.supabase.co/storage/v1/object/public';
+              const base = (import.meta as Record<string, unknown> & { env?: Record<string, string> }).env?.VITE_SUPABASE_PUBLIC_STORAGE_BASE_URL;
               const normalizedBase = base.replace(/\/$/, '');
               documentUrl = `${normalizedBase}/employee-documents/${documentUrl}`;
             }
@@ -217,24 +244,30 @@ export const backofficeEmployeeService = {
             employeeId: doc.employee_id,
             documentTypeId: doc.document_type_id || '',
             documentTypeName: doc.document_type?.name || 'Unknown',
-            documentNumber: doc.document_number || '',
+            documentNumber: maskDocumentNumberForType(doc.document_number as string, doc.document_type?.name), // #974
             documentImage: documentUrl,
             // Pass-through files array for backoffice Files dialog
-            documents_files: Array.isArray((doc as any).documents_files) ? (doc as any).documents_files : [],
-            comments: Array.isArray((doc as any).comments) ? (doc as any).comments : [],
+            documents_files: Array.isArray(doc.documents_files) ? doc.documents_files : [],
+            comments: Array.isArray(doc.comments) ? doc.comments : [],
             verificationStatus: doc.verification_status as 'verified' | 'failed' | 'pending' | 'in-progress' | 'completed' | 'rejected' || 'pending',
+            apiVerificationStatus: doc.api_verification_status as 'pending' | 'completed' | 'failed' | null,
+            bothFallback: auditByDocumentId.get(doc.id)?.both_fallback ?? undefined,
+            latestStatusCode: auditByDocumentId.get(doc.id)?.latest_status_code ?? undefined,
             documentStatusId: doc.document_status_id,
             documentStatusName: doc.document_status?.name,
             verificationDate: undefined,
             verificationNotes: '',
             verificationMethod: 'manual' as const,
-            employee_docs_log: Array.isArray(doc.employee_docs_log) ? doc.employee_docs_log as Array<{
-              timestamp: string;
-              action: string;
-              response: any;
-              notes?: string;
-            }> : [],
-            params: typeof doc.params === 'object' && doc.params !== null ? doc.params as { [key: string]: any; DOB?: string; } : {},
+            // #974: older provider responses may still contain the full ID number
+            employee_docs_log: Array.isArray(doc.employee_docs_log)
+              ? (isNumberOnlyGovIdType(doc.document_type?.name) ? maskIdFieldsDeep(doc.employee_docs_log) : doc.employee_docs_log) as Array<{
+                  timestamp: string;
+                  action: string;
+                  response: unknown;
+                  notes?: string;
+                }>
+              : [],
+            params: typeof doc.params === 'object' && doc.params !== null ? doc.params as { [key: string]: unknown; DOB?: string; } : {},
             cronActivate: doc.cron_activate || false,
             cronActivatedDate: doc.cron_activated_date || undefined,
             cronUpdatedDate: doc.cron_updated_date || undefined,
@@ -242,7 +275,7 @@ export const backofficeEmployeeService = {
               timestamp: string;
               action: string;
               status: string;
-              details?: any;
+              details?: unknown;
               error?: string;
             }> : [],
             createdAt: doc.created_at,

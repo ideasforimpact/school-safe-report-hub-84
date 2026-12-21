@@ -4,37 +4,54 @@ import { useSearchParams } from 'react-router-dom';
 import Layout from '@/components/layout/Layout';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
-import { AlertTriangle, Users, GraduationCap, Building, ClipboardCheck, FileText } from "lucide-react";
+import { AlertTriangle, Users, GraduationCap, Building, ClipboardCheck, FileText, UsersRound, Settings } from "lucide-react";
 import { useAuth } from '@/contexts/auth';
 import IncidentConfigurationContent from '@/components/configuration/IncidentConfigurationContent';
 import UserManagement from '@/pages/UserManagement';
 import StudentManagement from '@/pages/StudentManagement';
-import { EducationalStructureConfig } from '@/pages/configuration/EducationalStructureConfig';
-import { useEducationalConfigurationManagement } from '@/hooks/useEducationalConfigurationManagement';
+import { EducationalStructureTabContent } from '@/components/configuration/EducationalStructureTabContent';
 import AssessmentConfigurationContent from '@/components/configuration/AssessmentConfigurationContent';
 import FormConfigurationContent from '@/components/configuration/FormConfigurationContent';
+import GroupConfigurationContent from '@/components/configuration/GroupConfigurationContent';
 import { useEmployeeData } from '@/hooks/useEmployeeData';
+import { useIsReadOnlySwitchedContext } from '@/hooks/useIsReadOnlySwitchedContext';
+import { useLang } from '@/hooks/useLang';
+import Loader from '@/components/common/Loader';
+
+const SETTINGS_TAB_VALUES = ['incident', 'assessment', 'form', 'user', 'group', 'student', 'educational'];
 
 const SettingsPage = () => {
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { user } = useAuth();
   const { employeeData } = useAuth();
+  const isReadOnlySwitchedContext = useIsReadOnlySwitchedContext();
   const [clientType, setClientType] = useState<string | null>(null);
-  
-  const { activeTab, setActiveTab, loading, campuses, classes, sections, facilities, 
-          handleAddCampus, handleUpdateCampus, handleDeleteCampus,
-          handleAddClass, handleUpdateClass, handleDeleteClass,
-          handleAddSection, handleUpdateSection, handleDeleteSection,
-          handleAddFacility, handleUpdateFacility, handleDeleteFacility } = useEducationalConfigurationManagement();
 
-  // Check for tab parameter in URL and set active tab accordingly
-  useEffect(() => {
-    const tabParam = searchParams.get('tab');
-    if (tabParam === 'form') {
-      // Don't change activeTab since that's for educational configuration
-      // The Tabs component will handle the form tab activation
-    }
-  }, [searchParams]);
+  // Mirrors the active tab into the `?tab=` URL param. AssessmentContext reads
+  // this to only fetch assessment templates while this tab is actually open —
+  // without it, `/settings` alone can't distinguish which tab is active, so
+  // opening Incident Configuration (or any other tab) was also firing the
+  // Assessment Configuration tab's template fetch.
+  const initialTabParam = searchParams.get('tab');
+  const [currentTab, setCurrentTab] = useState(
+    SETTINGS_TAB_VALUES.includes(initialTabParam ?? '') ? (initialTabParam as string) : 'incident'
+  );
+
+  // Mirrors IncidentsList's showLoader pattern: hides the header/tab bar behind
+  // a single full-page spinner until the initially-active tab's first fetch
+  // settles. Only the default "incident" tab reports back — landing directly
+  // on another tab via `?tab=` skips the gate and falls back to that tab's
+  // own (already centered) inline spinner.
+  const [isInitialLoading, setIsInitialLoading] = useState(currentTab === 'incident');
+
+  const handleTabChange = (value: string) => {
+    setCurrentTab(value);
+    setSearchParams(prev => {
+      const next = new URLSearchParams(prev);
+      next.set('tab', value);
+      return next;
+    }, { replace: true });
+  };
 
   // Determine client type from employeeData or user data
   useEffect(() => {
@@ -60,23 +77,36 @@ const SettingsPage = () => {
     setClientType(detectedClientType);
   }, [employeeData, user]);
 
-  const defaultTab = searchParams.get('tab') === 'form' ? 'form' : 'incident';
+  const lang = useLang();
 
-  // Determine if educational tabs should be shown (for schools and similar educational institutions)
-  const showEducationalTabs = clientType === 'school' || clientType === 'college' || clientType === 'university' || clientType === 'educational';
-
-  console.log('SettingsPage - showEducationalTabs:', showEducationalTabs, 'clientType:', clientType);
+  // Show structure tabs for all client types
+  const showEducationalTabs = clientType === 'school' || clientType === 'college' || clientType === 'university' || clientType === 'educational' || clientType === 'institute' || clientType === 'work';
 
   return (
     <Layout>
-      <div className="w-full py-6">
+      {isInitialLoading && (
+        <div className="flex items-center justify-center min-h-[calc(100vh-5rem)]">
+          <Loader text="Loading settings..." />
+        </div>
+      )}
+
+      {/* Kept mounted (just visually hidden) while the initial load is in
+          flight so the active tab's own fetch effect can run and report back
+          via onInitialLoadChange — unmounting it would never resolve
+          isInitialLoading. */}
+      <div className={isInitialLoading ? 'hidden' : 'w-full py-6'}>
         <div className="space-y-8">
           <div className="bg-gradient-to-r from-blue-50 to-transparent p-4 rounded-lg border border-blue-100 mx-6">
-            <h1 className="text-2xl font-bold">Settings</h1>
-            <p className="text-gray-600 mt-1">Configure system settings</p>
+            <div className="flex items-start gap-4">
+              <Settings className="h-8 w-8 text-primary mt-1" />
+              <div>
+                <h1 className="text-2xl font-bold">Settings</h1>
+                <p className="text-gray-600 mt-1">Configure system settings</p>
+              </div>
+            </div>
           </div>
           
-          <Tabs defaultValue={defaultTab} className="w-full pl-5 pr-[25px]">
+          <Tabs value={currentTab} onValueChange={handleTabChange} className="w-full pl-5 pr-[25px]">
             <TabsList className="mb-6">
               <TabsTrigger value="incident" className="flex items-center gap-2">
                 <AlertTriangle className="h-4 w-4" />
@@ -94,15 +124,24 @@ const SettingsPage = () => {
                 <Users className="h-4 w-4" />
                 <span>User Management</span>
               </TabsTrigger>
+              <TabsTrigger value="group" className="flex items-center gap-2">
+                <UsersRound className="h-4 w-4" />
+                <span>Group Configuration</span>
+              </TabsTrigger>
               {showEducationalTabs && (
                 <>
-                  <TabsTrigger value="student" className="flex items-center gap-2">
-                    <GraduationCap className="h-4 w-4" />
-                    <span>Student Management</span>
-                  </TabsTrigger>
+                  {clientType !== 'work' && (
+                    <TabsTrigger
+                      value="student"
+                      className="flex items-center gap-2"
+                    >
+                      <GraduationCap className="h-4 w-4" />
+                      <span>Student Management</span>
+                    </TabsTrigger>
+                  )}
                   <TabsTrigger value="educational" className="flex items-center gap-2">
                     <Building className="h-4 w-4" />
-                    <span>Educational Structure</span>
+                    <span>{lang.structure.pageTitle}</span>
                   </TabsTrigger>
                 </>
               )}
@@ -115,7 +154,7 @@ const SettingsPage = () => {
                   <CardDescription>Configure incident categories, priorities, and other settings</CardDescription>
                 </CardHeader>
                 <CardContent>
-                  <IncidentConfigurationContent />
+                  <IncidentConfigurationContent onInitialLoadChange={setIsInitialLoading} />
                 </CardContent>
               </Card>
             </TabsContent>
@@ -156,48 +195,42 @@ const SettingsPage = () => {
               </Card>
             </TabsContent>
             
+            <TabsContent value="group" className="p-0">
+              <Card className="w-full">
+                <CardHeader>
+                  <CardTitle>Group Configuration</CardTitle>
+                  <CardDescription>Manage groups and their members</CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <GroupConfigurationContent />
+                </CardContent>
+              </Card>
+            </TabsContent>
+            
             {showEducationalTabs && (
               <>
-                <TabsContent value="student" className="p-0">
-                  <Card className="w-full">
-                    <CardHeader>
-                      <CardTitle>Student Management</CardTitle>
-                      <CardDescription>Manage students in your institution</CardDescription>
-                    </CardHeader>
-                    <CardContent>
-                      <StudentManagement embedded={true} />
-                    </CardContent>
-                  </Card>
-                </TabsContent>
+                {clientType !== 'work' && (
+                  <TabsContent value="student" className="p-0">
+                    <Card className="w-full">
+                      <CardHeader>
+                        <CardTitle>Student Management</CardTitle>
+                        <CardDescription>Manage students in your institution</CardDescription>
+                      </CardHeader>
+                      <CardContent>
+                        <StudentManagement embedded={true} />
+                      </CardContent>
+                    </Card>
+                  </TabsContent>
+                )}
                 
                 <TabsContent value="educational" className="p-0">
                   <Card className="w-full">
                     <CardHeader>
-                      <CardTitle>Educational Structure Configuration</CardTitle>
-                      <CardDescription>Manage campuses, classes, sections, and facilities</CardDescription>
+                      <CardTitle>{lang.structure.pageTitle} Configuration</CardTitle>
+                      <CardDescription>{lang.structure.pageDescription}</CardDescription>
                     </CardHeader>
                     <CardContent>
-                      <EducationalStructureConfig 
-                        activeTab={activeTab}
-                        setActiveTab={setActiveTab}
-                        loading={loading}
-                        campuses={campuses}
-                        addCampus={handleAddCampus}
-                        updateCampus={handleUpdateCampus}
-                        deleteCampus={handleDeleteCampus}
-                        classes={classes}
-                        addClass={handleAddClass}
-                        updateClass={handleUpdateClass}
-                        deleteClass={handleDeleteClass}
-                        sections={sections}
-                        addSection={handleAddSection}
-                        updateSection={handleUpdateSection}
-                        deleteSection={handleDeleteSection}
-                        facilities={facilities}
-                        addFacility={handleAddFacility}
-                        updateFacility={handleUpdateFacility}
-                        deleteFacility={handleDeleteFacility}
-                      />
+                      <EducationalStructureTabContent canCreate={!isReadOnlySwitchedContext} />
                     </CardContent>
                   </Card>
                 </TabsContent>

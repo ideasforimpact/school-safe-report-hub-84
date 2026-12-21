@@ -1,5 +1,5 @@
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Button } from '@/components/ui/button';
 import { Plus, Edit, Trash2, Loader2 } from 'lucide-react';
 import { Input } from '@/components/ui/input';
@@ -22,11 +22,17 @@ import { toast } from 'sonner';
 import { useAuth } from '@/contexts/auth/useAuth';
 import { contributingFactorService, ContributingFactorItem } from '@/services/incident/contributingFactorService';
 import { ConfirmationDialog } from '@/components/ui/confirmation-dialog';
+import { incidentReferenceService, IncidentReferenceCheck } from '@/services/incident/incidentReferenceService';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
+import { useRealTimeSubHook } from '@/hooks/useRealTimeSubHook';
+import { CONTRIBUTING_FACTOR_NAME_MAX_LENGTH } from '@/components/constants';
 
-// Validation function for contributing factor names (no special characters, max 25 chars)
+const contributingFactorNameErrorMessage = `Name must be ${CONTRIBUTING_FACTOR_NAME_MAX_LENGTH} characters or fewer`;
+
+// Validation function for contributing factor names (max length enforced; any character allowed)
 const isValidContributingFactorName = (name: string) => {
-  const contributingFactorNameRegex = /^[a-zA-Z0-9\s]{1,25}$/;
-  return contributingFactorNameRegex.test(name);
+  const trimmed = name.trim();
+  return trimmed.length > 0 && trimmed.length <= CONTRIBUTING_FACTOR_NAME_MAX_LENGTH;
 };
 
 interface ContributingFactorTabProps {
@@ -34,6 +40,7 @@ interface ContributingFactorTabProps {
   addFactor: (name: string, description: string, weight: string) => void;
   updateFactor: (id: string, name: string, description: string, weight: string) => void;
   deleteFactor: (id: string) => void;
+  canCreate?: boolean;
 }
 
 export const ContributingFactorTab: React.FC<ContributingFactorTabProps> = ({
@@ -41,6 +48,7 @@ export const ContributingFactorTab: React.FC<ContributingFactorTabProps> = ({
   addFactor: propAddFactor,
   updateFactor: propUpdateFactor,
   deleteFactor: propDeleteFactor,
+  canCreate = true,
 }) => {
   const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
@@ -54,8 +62,10 @@ export const ContributingFactorTab: React.FC<ContributingFactorTabProps> = ({
   const [isUpdating, setIsUpdating] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
-  const { employeeData } = useAuth();
+  const { employeeData, user } = useAuth();
+  const clientTypeId = employeeData?.clientType?.id || user?.clientType?.id;
   const [factors, setFactors] = useState<ContributingFactorItem[]>([]);
+  const [factorReferences, setFactorReferences] = useState<Record<string, IncidentReferenceCheck>>({});
   
   // Confirmation dialog states
   const [confirmationDialog, setConfirmationDialog] = useState<{
@@ -63,8 +73,9 @@ export const ContributingFactorTab: React.FC<ContributingFactorTabProps> = ({
     title: string;
     description: string;
     itemName: string;
-    action: 'delete' | 'activate' | 'deactivate';
+    action: 'delete';
     onConfirm: () => void;
+    isLoading?: boolean;
     error: string | null;
   }>({
     open: false,
@@ -73,29 +84,65 @@ export const ContributingFactorTab: React.FC<ContributingFactorTabProps> = ({
     itemName: '',
     action: 'delete',
     onConfirm: () => {},
+    isLoading: false,
     error: null,
   });
   
   // Fetch contributing factors directly using the service
-  useEffect(() => {
-    async function fetchContributingFactors() {
-      if (!employeeData?.clientId) {
-        setLoading(false);
-        return;
-      }
-      
-      try {
-        const result = await contributingFactorService.getContributingFactors(employeeData.clientId);
-        setFactors(result);
-      } catch (error) {
-        console.error('Error fetching contributing factors:', error);
-      } finally {
-        setLoading(false);
-      }
+  const fetchContributingFactors = useCallback(async () => {
+    if (!employeeData?.clientId || !clientTypeId) {
+      setLoading(false);
+      return;
     }
-    
+    try {
+      setLoading(true);
+      const result = await contributingFactorService.getContributingFactors(
+        employeeData.clientId,
+        clientTypeId
+      );
+      setFactors(result);
+    } catch (error) {
+      console.error('Error fetching contributing factors:', error);
+    } finally {
+      setLoading(false);
+    }
+  }, [employeeData?.clientId, clientTypeId]);
+
+  useEffect(() => {
     fetchContributingFactors();
-  }, [employeeData?.clientId]);
+  }, [fetchContributingFactors]);
+
+  // Pre-load reference info so we can disable delete button for linked factors
+  useEffect(() => {
+    const clientId = employeeData?.clientId;
+    if (!clientId || factors.length === 0) {
+      setFactorReferences({});
+      return;
+    }
+
+    let isCancelled = false;
+
+    const fetchReferences = async () => {
+      try {
+        const map = await incidentReferenceService.checkBatchReferences(
+          factors.map((factor) => ({ type: 'contributingFactor' as const, id: factor.id })),
+          clientId
+        );
+
+        if (isCancelled) return;
+
+        setFactorReferences(map);
+      } catch (error) {
+        console.error('Error preloading contributing factor reference info:', error);
+      }
+    };
+
+    fetchReferences();
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [factors, employeeData]);
 
   const handleAdd = async () => {
     if (!employeeData?.clientId) {
@@ -109,40 +156,36 @@ export const ContributingFactorTab: React.FC<ContributingFactorTabProps> = ({
     }
 
     if (!isValidContributingFactorName(currentName.trim())) {
-      setError('Name must be alphanumeric with spaces only, maximum 25 characters');
+      setError(contributingFactorNameErrorMessage);
       return;
     }
 
-    if (!isValidContributingFactorName(currentName.trim())) {
-      setError('Name must be alphanumeric with spaces only, maximum 25 characters');
-      return;
-    }
-
+    setError(null);
     try {
-      setError(null);
       setIsAdding(true);
       // Strictly using contributingFactorService and passing clientId
       await contributingFactorService.addContributingFactor(
-        currentName.trim(), 
-        currentDescription.trim(), 
+        currentName.trim(),
+        currentDescription.trim(),
         currentWeight,
-        employeeData.clientId
+        employeeData.clientId,
+        clientTypeId
       );
-      
+
       // Refresh factors from service
-      const updatedFactors = await contributingFactorService.getContributingFactors(employeeData.clientId);
+      const updatedFactors = await contributingFactorService.getContributingFactors(employeeData.clientId, clientTypeId);
       setFactors(updatedFactors);
-      
+
       // Reset form and close dialog
       setCurrentName('');
       setCurrentDescription('');
       setCurrentWeight(null);
       setIsAddDialogOpen(false);
-      
       toast.success('Contributing factor added successfully');
-    } catch (error: any) {
+    } catch (error) {
       console.error('Error adding contributing factor:', error);
-      setError(error.message || 'Failed to add contributing factor');
+      const errorMessage = error instanceof Error ? error.message : 'Failed to add contributing factor';
+      setError(errorMessage);
     } finally {
       setIsAdding(false);
     }
@@ -160,31 +203,32 @@ export const ContributingFactorTab: React.FC<ContributingFactorTabProps> = ({
     }
 
     if (!isValidContributingFactorName(currentName.trim())) {
-      setError('Name must be alphanumeric with spaces only, maximum 25 characters');
+      setError(contributingFactorNameErrorMessage);
       return;
     }
 
+    setError(null);
     try {
-      setError(null);
       setIsUpdating(true);
       // Strictly using contributingFactorService and passing clientId
       await contributingFactorService.updateContributingFactor(
-        currentId, 
-        currentName.trim(), 
-        currentDescription.trim(), 
+        currentId,
+        currentName.trim(),
+        currentDescription.trim(),
         currentWeight,
         employeeData.clientId
       );
-      
+
       // Refresh factors from service
-      const updatedFactors = await contributingFactorService.getContributingFactors(employeeData.clientId);
+      const updatedFactors = await contributingFactorService.getContributingFactors(employeeData.clientId, clientTypeId);
       setFactors(updatedFactors);
-      
+
       setIsEditDialogOpen(false);
       toast.success('Contributing factor updated successfully');
-    } catch (error: any) {
+    } catch (error) {
       console.error('Error updating contributing factor:', error);
-      setError(error.message || 'Failed to update contributing factor');
+      const errorMessage = error instanceof Error ? error.message : 'Failed to update contributing factor';
+      setError(errorMessage);
     } finally {
       setIsUpdating(false);
     }
@@ -204,6 +248,15 @@ export const ContributingFactorTab: React.FC<ContributingFactorTabProps> = ({
       return;
     }
 
+    // Check if factor is linked to incidents - prevent deletion if linked
+    const refInfo = factorReferences[id];
+    if (refInfo?.hasReferences) {
+      const message = refInfo?.message || 
+        `This contributing factor is linked to ${refInfo?.count ?? 0} incident(s) and cannot be deleted.`;
+      toast.error(message);
+      return;
+    }
+
     // Find the contributing factor to get its name for the confirmation message
     const factor = factors.find(f => f.id === id);
     const factorName = factor?.name || 'this contributing factor';
@@ -214,31 +267,37 @@ export const ContributingFactorTab: React.FC<ContributingFactorTabProps> = ({
       description: 'Please confirm that you want to proceed with this deletion. This action will immediately remove the contributing factor and cannot be recovered.',
       itemName: factorName,
       action: 'delete',
+      isLoading: false,
       error: null,
       onConfirm: async () => {
         try {
           setIsDeleting(true);
+          setConfirmationDialog(prev => ({ ...prev, isLoading: true, error: null }));
           // Strictly using contributingFactorService and passing clientId
           await contributingFactorService.deleteContributingFactor(id, employeeData.clientId);
-          
-          // Refresh factors from service 
-          const updatedFactors = await contributingFactorService.getContributingFactors(employeeData.clientId);
+
+          // Refresh factors from service
+          const updatedFactors = await contributingFactorService.getContributingFactors(employeeData.clientId, clientTypeId);
           setFactors(updatedFactors);
-          
+
           // Call the prop function to notify parent
           // propDeleteFactor(id);
-          
-          setConfirmationDialog(prev => ({ ...prev, open: false }));
-        } catch (error: any) {
+
+          setConfirmationDialog(prev => ({ ...prev, open: false, isLoading: false }));
+          toast.success('Contributing factor deleted successfully');
+        } catch (error) {
           console.error('Error deleting contributing factor:', error);
-          const errorMessage = error?.message || 'Failed to delete contributing factor';
-          setConfirmationDialog(prev => ({ ...prev, error: errorMessage }));
+          const errorMessage = error instanceof Error ? error.message : 'Failed to delete contributing factor';
+          setConfirmationDialog(prev => ({ ...prev, error: errorMessage, isLoading: false }));
         } finally {
           setIsDeleting(false);
         }
       },
     });
   };
+  const isNameInvalid =
+    !currentName.trim() ||
+    !isValidContributingFactorName(currentName.trim());
 
   const getWeightBadgeClass = (weight: string | null | undefined) => {
     switch (weight) {
@@ -252,6 +311,14 @@ export const ContributingFactorTab: React.FC<ContributingFactorTabProps> = ({
         return 'bg-gray-100 text-gray-800';
     }
   };
+  useRealTimeSubHook({
+    channelName: `contributing-factors-${employeeData?.clientId}`,
+    table: 'contributing_factors',
+    events: '*',
+    enabled: !!employeeData?.clientId,
+    onPayload: fetchContributingFactors,
+  });
+
 
   if (!employeeData?.clientId) {
     return (
@@ -266,13 +333,22 @@ export const ContributingFactorTab: React.FC<ContributingFactorTabProps> = ({
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <h3 className="text-lg font-medium">Contributing Factors</h3>
-        <Button 
-          variant="outline" 
-          onClick={() => setIsAddDialogOpen(true)}
-          disabled={loading}
-        >
-          <Plus className="h-4 w-4 mr-2" /> Add Factor
-        </Button>
+        {canCreate && (
+          <Button
+            variant="outline"
+            onClick={() => {
+              setCurrentId(null);
+              setCurrentName('');
+              setCurrentDescription('');
+              setCurrentWeight(null);
+              setError(null);
+              setIsAddDialogOpen(true);
+            }}
+            disabled={loading}
+          >
+            <Plus className="h-4 w-4 mr-2" /> Add Factor
+          </Button>
+        )}
       </div>
 
       {loading ? (
@@ -281,7 +357,7 @@ export const ContributingFactorTab: React.FC<ContributingFactorTabProps> = ({
           <p className="text-gray-500">Loading contributing factors...</p>
         </div>
       ) : (
-        <div className="border rounded-md">
+        <div className="border rounded-md overflow-visible">
           <table className="min-w-full divide-y divide-gray-200">
             <thead className="bg-gray-50">
               <tr>
@@ -335,6 +411,7 @@ export const ContributingFactorTab: React.FC<ContributingFactorTabProps> = ({
                       </div>
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
+                      {canCreate && (
                       <div className="flex justify-end space-x-2">
                         <Button
                           variant="ghost"
@@ -344,15 +421,63 @@ export const ContributingFactorTab: React.FC<ContributingFactorTabProps> = ({
                         >
                           <Edit className="h-4 w-4" />
                         </Button>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => handleDelete(factor.id)}
-                          disabled={loading}
-                        >
-                          <Trash2 className="h-4 w-4 text-red-500" />
-                        </Button>
+                        {(() => {
+                          const refInfo = factorReferences[factor.id];
+                          const isLinked = refInfo?.hasReferences;
+
+                          if (isLinked) {
+                            const message =
+                              refInfo?.message ||
+                              `This contributing factor is linked to ${refInfo?.count ?? 0} incident(s) and cannot be deleted.`;
+
+                            return (
+                              <TooltipProvider>
+                                <Tooltip>
+                                  <TooltipTrigger asChild>
+                                    <span className="inline-flex">
+                                      <Button
+                                        variant="ghost"
+                                        size="sm"
+                                        disabled={true}
+                                        aria-disabled="true"
+                                        onClick={(e) => {
+                                          e.preventDefault();
+                                          e.stopPropagation();
+                                        }}
+                                        className="text-red-400 hover:text-red-400 hover:bg-transparent cursor-not-allowed opacity-60"
+                                      >
+                                        <Trash2 className="h-4 w-4" />
+                                      </Button>
+                                    </span>
+                                  </TooltipTrigger>
+                                  <TooltipContent 
+                                    side="left" 
+                                    align="center" 
+                                    sideOffset={8} 
+                                    className="max-w-xs whitespace-normal text-left"
+                                  >
+                                    <p className="text-xs leading-snug text-left">
+                                      {message}
+                                    </p>
+                                  </TooltipContent>
+                                </Tooltip>
+                              </TooltipProvider>
+                            );
+                          }
+
+                          return (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => handleDelete(factor.id)}
+                              disabled={loading}
+                            >
+                              <Trash2 className="h-4 w-4 text-red-500" />
+                            </Button>
+                          );
+                        })()}
                       </div>
+                      )}
                     </td>
                   </tr>
                 ))
@@ -363,7 +488,7 @@ export const ContributingFactorTab: React.FC<ContributingFactorTabProps> = ({
       )}
 
       {/* Add Factor Dialog */}
-      <Dialog open={isAddDialogOpen} onOpenChange={(open) => {
+      <Dialog open={isAddDialogOpen && canCreate} onOpenChange={(open) => {
         setIsAddDialogOpen(open);
         if (!open) {
           // Clear error and reset form when dialog closes
@@ -401,13 +526,18 @@ export const ContributingFactorTab: React.FC<ContributingFactorTabProps> = ({
               <Input
                 id="name"
                 value={currentName}
-                onChange={(e) => setCurrentName(e.target.value)}
-                className={`${error ? 'border-red-500' : ''} ${currentName && !isValidContributingFactorName(currentName) ? 'border-red-500' : ''}`}
-                maxLength={25}
+                onChange={(e) => {
+                  const value = e.target.value;
+                  setCurrentName(value);
+                  if (value.trim() && isValidContributingFactorName(value.trim())) {
+                    setError(null);
+                  }
+                }}
+                maxLength={CONTRIBUTING_FACTOR_NAME_MAX_LENGTH}
                 required
               />
               {currentName && !isValidContributingFactorName(currentName) && (
-                <p className="text-xs text-red-500 mt-1">Name must be alphanumeric with spaces only, maximum 25 characters</p>
+                <p className="text-xs text-red-500 mt-1">{contributingFactorNameErrorMessage}</p>
               )}
             </div>
             <div className="space-y-2">
@@ -447,7 +577,7 @@ export const ContributingFactorTab: React.FC<ContributingFactorTabProps> = ({
             }} disabled={loading}>
               Cancel
             </Button>
-            <Button onClick={handleAdd} disabled={isAdding || !!error}>
+            <Button onClick={handleAdd} disabled={isAdding || isNameInvalid}>
               {isAdding ? (
                 <>
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -462,7 +592,7 @@ export const ContributingFactorTab: React.FC<ContributingFactorTabProps> = ({
       </Dialog>
 
       {/* Edit Factor Dialog */}
-      <Dialog open={isEditDialogOpen} onOpenChange={(open) => {
+      <Dialog open={isEditDialogOpen && canCreate} onOpenChange={(open) => {
         setIsEditDialogOpen(open);
         if (!open) {
           // Clear error when dialog closes
@@ -497,13 +627,18 @@ export const ContributingFactorTab: React.FC<ContributingFactorTabProps> = ({
               <Input
                 id="edit-name"
                 value={currentName}
-                onChange={(e) => setCurrentName(e.target.value)}
-                className={`${error ? 'border-red-500' : ''} ${currentName && !isValidContributingFactorName(currentName) ? 'border-red-500' : ''}`}
-                maxLength={25}
+                 onChange={(e) => {
+                  const value = e.target.value;
+                  setCurrentName(value);
+                  if (value.trim() && isValidContributingFactorName(value.trim())) {
+                    setError(null);
+                  }
+                }}
+                maxLength={CONTRIBUTING_FACTOR_NAME_MAX_LENGTH}
                 required
               />
               {currentName && !isValidContributingFactorName(currentName) && (
-                <p className="text-xs text-red-500 mt-1">Name must be alphanumeric with spaces only, maximum 25 characters</p>
+                <p className="text-xs text-red-500 mt-1">{contributingFactorNameErrorMessage}</p>
               )}
             </div>
             <div className="space-y-2">
@@ -537,10 +672,12 @@ export const ContributingFactorTab: React.FC<ContributingFactorTabProps> = ({
             <Button variant="outline" onClick={() => {
               setIsEditDialogOpen(false);
               setError(null);
+              setCurrentName('');
+              setCurrentDescription('');
             }} disabled={loading}>
               Cancel
             </Button>
-            <Button onClick={handleEdit} disabled={isUpdating || !!error}>
+            <Button onClick={handleEdit} disabled={isUpdating || isNameInvalid}>
               {isUpdating ? (
                 <>
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -563,6 +700,7 @@ export const ContributingFactorTab: React.FC<ContributingFactorTabProps> = ({
         description={confirmationDialog.description}
         itemName={confirmationDialog.itemName}
         action={confirmationDialog.action}
+        isLoading={confirmationDialog.isLoading}
         error={confirmationDialog.error}
       />
     </div>

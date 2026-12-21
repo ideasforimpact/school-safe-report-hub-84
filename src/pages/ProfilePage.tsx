@@ -12,6 +12,10 @@ import Layout from '@/components/layout/Layout';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 import { getModuleAccessForUser } from '@/services/employee/employeeModuleService';
+import Loader from '@/components/common/Loader';
+import { useEmployeeTypes } from '@/hooks/useEmployeeTypes';
+import { useEmployeeDepartments } from '@/hooks/useEmployeeDepartments';
+import { employeeTypeName, employeeDepartmentName } from '@/services/employeeNameHelpers';
 
 interface ClientInfo {
   name: string;
@@ -23,7 +27,7 @@ interface ModuleInfo {
   key: string;
   access_level: {
     is_admin?: boolean;
-    [key: string]: any;
+    [key: string]: unknown;
   };
 }
 
@@ -122,7 +126,7 @@ const ProfilePage: React.FC = () => {
     if (loading) {
       return (
         <div className="flex justify-center items-center h-96">
-          <Loader2 className="h-8 w-8 animate-spin text-primary" />
+          <Loader text="Loading profile..." />
         </div>
       );
     }
@@ -193,6 +197,9 @@ interface EmployeeDetailsProps {
 }
 
 const EmployeeDetails: React.FC<EmployeeDetailsProps> = ({ employee, client }) => {
+  const { employeeTypes } = useEmployeeTypes();
+  const { employeeDepartments } = useEmployeeDepartments();
+
   return (
     <div className="space-y-6">
       <div>
@@ -212,11 +219,11 @@ const EmployeeDetails: React.FC<EmployeeDetailsProps> = ({ employee, client }) =
           </div>
           <div>
             <label className="text-sm font-medium text-gray-500">Department</label>
-            <p className="mt-1 text-base">{employee.department || 'Not specified'}</p>
+            <p className="mt-1 text-base">{employeeDepartmentName(employee.department, employeeDepartments)}</p>
           </div>
           <div>
             <label className="text-sm font-medium text-gray-500">Employee Type</label>
-            <p className="mt-1 text-base">{employee.employeeType || 'Not specified'}</p>
+            <p className="mt-1 text-base">{employeeTypeName(employee.employeeType, employeeTypes)}</p>
           </div>
           <div>
             <label className="text-sm font-medium text-gray-500">Client</label>
@@ -279,7 +286,7 @@ const ModuleAccess: React.FC<ModuleAccessProps> = ({ modules, loading }) => {
   );
 };
 
-const AccessLevelBadge: React.FC<{ accessLevel: { is_admin?: boolean; [key: string]: any } | undefined }> = ({ accessLevel }) => {
+const AccessLevelBadge: React.FC<{ accessLevel: { is_admin?: boolean; [key: string]: unknown } | undefined }> = ({ accessLevel }) => {
   const isAdmin = accessLevel?.is_admin === true;
   
   if (!accessLevel || Object.keys(accessLevel).length === 0) {
@@ -301,7 +308,7 @@ const AccessLevelBadge: React.FC<{ accessLevel: { is_admin?: boolean; [key: stri
   return <Badge variant="outline" className="text-gray-600 border-gray-300 bg-gray-50">Regular User</Badge>;
 };
 
-const determineAccessLevel = (accessLevel: { is_admin?: boolean; [key: string]: any } | undefined): string => {
+const determineAccessLevel = (accessLevel: { is_admin?: boolean; [key: string]: unknown } | undefined): string => {
   if (!accessLevel || Object.keys(accessLevel).length === 0) {
     return "Regular User";
   }

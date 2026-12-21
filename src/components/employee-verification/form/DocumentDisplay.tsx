@@ -4,12 +4,15 @@ import { Badge } from '@/components/ui/badge';
 import { FileText, CheckCircle } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
+// #974: hide the file name row on the uploaded-document details
+const SHOW_FILE_NAME = false;
+
 interface DocumentDisplayProps {
   documentType: string;
   documentNumber?: string;
   documentImage?: string;
   fileName?: string;
-  params?: any;
+  params?: Record<string, string>;
 }
 
 const DocumentDisplay: React.FC<DocumentDisplayProps> = ({
@@ -26,6 +29,7 @@ const DocumentDisplay: React.FC<DocumentDisplayProps> = ({
       'pan': 'PAN Card',
       'voter_id': 'Voter ID',
       'driving_license': 'Driving License',
+      'passport': 'Passport',
       'bank_account': 'Bank Account',
       'other': 'Other Document'
     };
@@ -54,10 +58,10 @@ const DocumentDisplay: React.FC<DocumentDisplayProps> = ({
       if (params.ifscCode) details.push(`IFSC: ${params.ifscCode}`);
     }
     
-    if (documentType === 'driving_license' && params?.DOB) {
+    if ((documentType === 'driving_license' || documentType === 'passport') && params?.DOB) {
       details.push(`DOB: ${new Date(params.DOB).toLocaleDateString()}`);
     }
-    
+
     return details;
   };
 
@@ -92,12 +96,15 @@ const DocumentDisplay: React.FC<DocumentDisplayProps> = ({
             </div>
           )}
 
+          {/* #974: file name hidden on the uploaded-document details (code kept via SHOW_FILE_NAME) */}
+          {SHOW_FILE_NAME && (
           <div className="flex items-center justify-between py-2 px-3 bg-white rounded-md border">
             <span className="text-sm font-medium text-gray-600">File Name:</span>
             <span className="text-sm text-gray-900 truncate max-w-xs" title={getDisplayFileName()}>
               {getDisplayFileName()}
             </span>
           </div>
+          )}
 
           {additionalDetails.map((detail, index) => (
             <div key={index} className="flex items-center justify-between py-2 px-3 bg-white rounded-md border">

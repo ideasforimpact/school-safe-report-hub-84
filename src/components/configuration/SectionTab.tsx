@@ -15,6 +15,10 @@ import { Plus, Pencil, Trash2, Loader2, Search, X } from 'lucide-react';
 import { SectionItem, ClassItem, CampusItem } from '@/contexts/types';
 import { EditDialog } from './EditDialog';
 import { toast } from 'sonner';
+import { incidentReferenceService, IncidentReferenceCheck } from '@/services/incident/incidentReferenceService';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
+import { useAuth } from '@/contexts/auth/useAuth';
+import { useLang } from '@/hooks/useLang';
 import {
   Select,
   SelectContent,
@@ -23,6 +27,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Label } from '@/components/ui/label';
+import Loader from '../common/Loader';
 
 interface SectionTabProps {
   sections: SectionItem[];
@@ -32,6 +37,7 @@ interface SectionTabProps {
   deleteSection: (id: string) => void;
   loading?: boolean;
   campuses: CampusItem[];
+  canCreate?: boolean;
 }
 
 export const SectionTab = ({ 
@@ -41,8 +47,12 @@ export const SectionTab = ({
   addSection, 
   updateSection, 
   deleteSection,
-  loading = false
+  loading = false,
+  canCreate = true,
 }: SectionTabProps) => {
+  const { employeeData, user } = useAuth();
+  const { structure: s } = useLang();
+  const isInstitute = (employeeData?.clientType?.key ?? user?.clientType?.key) === 'institute';
   const [newSection, setNewSection] = useState('');
   const [selectedClassId, setSelectedClassId] = useState<string>('');
   const [selectedCampusId, setSelectedCampusId] = useState<string>('');
@@ -55,11 +65,57 @@ export const SectionTab = ({
   const [filterClassId, setFilterClassId] = useState<string>('');
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 10;
+  const [sectionReferences, setSectionReferences] = useState<Record<string, IncidentReferenceCheck>>({});
 
-  // Validation: allow any characters, max 50 length
+  // Pre-load reference info so we can disable delete button for linked sections
+  useEffect(() => {
+    const clientId = employeeData?.clientId || employeeData?.client_id;
+    if (!clientId || sections.length === 0) {
+      setSectionReferences({});
+      return;
+    }
+
+    let isCancelled = false;
+
+    const fetchReferences = async () => {
+      try {
+        const map = await incidentReferenceService.checkBatchReferences(
+          sections.map((section) => ({ type: 'section' as const, id: section.id })),
+          clientId
+        );
+
+        if (isCancelled) return;
+
+        setSectionReferences(map);
+      } catch (error) {
+        console.error('Error preloading section reference info:', error);
+      }
+    };
+
+    fetchReferences();
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [sections, employeeData]);
+
+  // Institutes track batches by year (e.g. 2001, 2002) - digits only, no letters.
+  // Other client types allow any characters, max 15 length.
   const isValidSectionName = (name: string) => {
-    const nameRegex = /^.{1,50}$/;
-    return nameRegex.test(name);
+    if (isInstitute) {
+      return /^\d{4}$/.test(name);
+    }
+    return /^.{1,15}$/.test(name);
+  };
+
+  const sectionNameMaxLength = isInstitute ? 4 : 15;
+  const sectionNameValidationMessage = isInstitute
+    ? `${s.section} must be a 4-digit year (e.g. 2001)`
+    : `${s.section} name can be up to 15 characters`;
+
+  const sanitizeSectionInput = (value: string) => {
+    const trimmed = isInstitute ? value.replace(/\D/g, '') : value;
+    return trimmed.slice(0, sectionNameMaxLength);
   };
 
   // Check for duplicate section names within the same class
@@ -90,27 +146,27 @@ export const SectionTab = ({
     const sectionName = newSection.trim();
     
     if (!sectionName) {
-      toast.error("Section name cannot be empty");
+      toast.error(`${s.section} name cannot be empty`);
       return;
     }
     
     if (!isValidSectionName(sectionName)) {
-      toast.error("Section name can be up to 50 characters");
+      toast.error(sectionNameValidationMessage);
       return;
     }
     
     if (!selectedClassId) {
-      toast.error("Please select a grade for this section");
+      toast.error(`Please select a ${s.grade.toLowerCase()} for this ${s.section.toLowerCase()}`);
       return;
     }
 
     if (!selectedCampusId) {
-      toast.error("Please select a campus for this section");
+      toast.error(`Please select a ${s.campus.toLowerCase()} for this ${s.section.toLowerCase()}`);
       return;
     }
     
     if (isDuplicateSectionName(sectionName, selectedClassId)) {
-      toast.error("A section with this name already exists in the selected grade");
+      toast.error(`A ${s.section.toLowerCase()} with this name already exists in the selected ${s.grade.toLowerCase()}`);
       return;
     }
     
@@ -120,12 +176,29 @@ export const SectionTab = ({
     setSelectedCampusId('');
   };
 
-  const handleSectionDelete = (id: string) => {
+  const handleSectionDelete = async (id: string) => {
+    if (!canCreate) return;
+    // Check if section is linked to students
+    const clientId = employeeData?.clientId || employeeData?.client_id;
+    if (clientId) {
+      try {
+        const refInfo = await incidentReferenceService.checkSectionReferences(id, clientId);
+        if (refInfo.hasReferences) {
+          toast.error(refInfo.message || `This section is linked to ${refInfo.count} student(s) and cannot be deleted.`);
+          return;
+        }
+      } catch (error) {
+        console.error('Error checking section references:', error);
+        // Continue with deletion if check fails (fail open)
+      }
+    }
+
     setIsDeleting(id);
     deleteSection(id);
   };
 
   const handleEditOpen = (section: SectionItem) => {
+    if (!canCreate) return;
     console.log("Opening edit dialog for section:", section);
     setEditingSection({
       id: section.id,
@@ -140,28 +213,28 @@ export const SectionTab = ({
     const sectionName = updatedName.trim();
     
     if (!sectionName) {
-      toast.error("Section name cannot be empty");
+      toast.error(`${s.section} name cannot be empty`);
       return;
     }
     
     if (!isValidSectionName(sectionName)) {
-      toast.error("Section name can only contain letters, numbers, and spaces (max 20 characters)");
+      toast.error(sectionNameValidationMessage);
       return;
     }
     
     if (editingSection) {
       if (!editingSection.classId) {
-        toast.error("Please select a grade for this section");
+        toast.error(`Please select a ${s.grade.toLowerCase()} for this ${s.section.toLowerCase()}`);
         return;
       }
 
       if (!editingSection.campusId) {
-        toast.error("Please select a campus for this section");
+        toast.error(`Please select a ${s.campus.toLowerCase()} for this ${s.section.toLowerCase()}`);
         return;
       }
       
       if (isDuplicateSectionName(sectionName, editingSection.classId, editingSection.id)) {
-        toast.error("A section with this name already exists in the selected grade");
+        toast.error(`A ${s.section.toLowerCase()} with this name already exists in the selected ${s.grade.toLowerCase()}`);
         return;
       }
       
@@ -173,7 +246,7 @@ export const SectionTab = ({
         sectionName
       );
       handleEditClose();
-      toast.success("Section updated successfully");
+      // toast.success("Section updated successfully");
     }
   };
 
@@ -266,20 +339,21 @@ export const SectionTab = ({
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Section Management</CardTitle>
-        <CardDescription>Add, edit, or remove sections for each grade</CardDescription>
+        <CardTitle>{s.section} Management</CardTitle>
+        <CardDescription>Add, edit, or remove {s.sectionPlural.toLowerCase()} for each {s.grade.toLowerCase()}</CardDescription>
       </CardHeader>
       <CardContent>
+        {canCreate && (
         <form onSubmit={handleSectionAdd} className="flex gap-4 mb-6 flex-col sm:flex-row">
           <div className="flex-1">
-            <Label htmlFor="campus-select" className="mb-2 block">Campus</Label>
+            <Label htmlFor="campus-select" className="mb-2 block">{s.campus}</Label>
             <Select value={selectedCampusId} onValueChange={setSelectedCampusId}>
               <SelectTrigger id="campus-select" className="w-full">
-                <SelectValue placeholder="Select a Campus" />
+                <SelectValue placeholder={`Select a ${s.campus}`} />
               </SelectTrigger>
               <SelectContent>
                 {campuses.length === 0 ? (
-                  <SelectItem value="no-campuses" disabled>No campuses available</SelectItem>
+                  <SelectItem value="no-campuses" disabled>{`No ${s.campusPlural.toLowerCase()} available`}</SelectItem>
                 ) : (
                   campuses.map((campus) => (
                     <SelectItem key={campus.id} value={campus.id}>{campus.name}</SelectItem>
@@ -290,21 +364,21 @@ export const SectionTab = ({
           </div>
           
           <div className="flex-1">
-            <Label htmlFor="grade-select" className="mb-2 block">Grade</Label>
+            <Label htmlFor="grade-select" className="mb-2 block">{s.grade}</Label>
             <Select 
               value={selectedClassId} 
               onValueChange={setSelectedClassId}
               disabled={!selectedCampusId}
             >
               <SelectTrigger id="grade-select" className="w-full">
-                <SelectValue placeholder={!selectedCampusId ? "Select a campus first" : "Select a Grade"} />
+                <SelectValue placeholder={!selectedCampusId ? `Select a ${s.campus.toLowerCase()} first` : `Select a ${s.grade}`} />
               </SelectTrigger>
               <SelectContent>
                 {filteredClasses.length === 0 ? (
                   <SelectItem value="no-grades" disabled>
                     {!selectedCampusId 
-                      ? "Select a campus first" 
-                      : "No grades available for this campus"}
+                      ? `Select a ${s.campus.toLowerCase()} first`
+                      : `No ${s.gradePlural.toLowerCase()} available for this ${s.campus.toLowerCase()}`}
                   </SelectItem>
                 ) : (
                   filteredClasses.map((cls) => (
@@ -316,20 +390,21 @@ export const SectionTab = ({
           </div>
           
           <div className="flex-1">
-            <Label htmlFor="section-input" className="mb-2 block">Section Name</Label>
+            <Label htmlFor="section-input" className="mb-2 block">{s.section} Name</Label>
             <Input
               id="section-input"
-              placeholder="New section name (e.g., Section A)"
+              placeholder={isInstitute ? 'e.g. 2001' : `New ${s.section.toLowerCase()} name`}
               value={newSection}
-              onChange={(e) => setNewSection(e.target.value)}
-              maxLength={50}
+              onChange={(e) => setNewSection(sanitizeSectionInput(e.target.value))}
+              inputMode={isInstitute ? 'numeric' : undefined}
+              maxLength={sectionNameMaxLength}
               className={newSection && !isValidSectionName(newSection) ? 'border-red-500' : ''}
             />
             {newSection && !isValidSectionName(newSection) && (
-              <p className="text-xs text-red-500 mt-1">Section name can only contain letters, numbers, and spaces (max 20 characters)</p>
+              <p className="text-xs text-red-500 mt-1">{sectionNameValidationMessage}</p>
             )}
             {newSection && selectedClassId && isDuplicateSectionName(newSection, selectedClassId) && (
-              <p className="text-xs text-red-500 mt-1">A section with this name already exists in the selected grade</p>
+              <p className="text-xs text-red-500 mt-1">A {s.section.toLowerCase()} with this name already exists in the selected {s.grade.toLowerCase()}</p>
             )}
           </div>
           
@@ -345,19 +420,20 @@ export const SectionTab = ({
                 </>
               ) : (
                 <>
-                  <Plus className="mr-2 h-4 w-4" /> Add Section
+                  <Plus className="mr-2 h-4 w-4" /> Add {s.section}
                 </>
               )}
             </Button>
           </div>
         </form>
+        )}
 
         {/* Filter Section */}
         <div className="flex gap-4 mb-4">
           <div className="relative flex-1">
             <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground" />
             <Input
-              placeholder="Search sections..."
+              placeholder={`Search ${s.sectionPlural.toLowerCase()}...`}
               value={searchFilter}
               onChange={(e) => setSearchFilter(e.target.value)}
               className="pl-10 pr-10"
@@ -373,18 +449,19 @@ export const SectionTab = ({
             )}
           </div>
           <div className="w-48">
-            <Select value={filterCampusId} onValueChange={(value) => {
-              setFilterCampusId(value);
+            <Select value={filterCampusId || 'all'} onValueChange={(value) => {
+              const campusId = value === 'all' ? '' : value;
+              setFilterCampusId(campusId);
               // Reset class filter if campus changes
               if (filterClassId && !availableClassesForFilter.some(cls => cls.id === filterClassId)) {
                 setFilterClassId('');
               }
             }}>
               <SelectTrigger>
-                <SelectValue placeholder="Filter by campus" />
+                <SelectValue placeholder={`Filter by ${s.campus.toLowerCase()}`} />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="">All campuses</SelectItem>
+                <SelectItem value="all">{`All ${s.campusPlural.toLowerCase()}`}</SelectItem>
                 {campuses.map((campus) => (
                   <SelectItem key={campus.id} value={campus.id}>
                     {campus.name}
@@ -394,16 +471,16 @@ export const SectionTab = ({
             </Select>
           </div>
           <div className="w-48">
-            <Select 
-              value={filterClassId} 
-              onValueChange={setFilterClassId}
+            <Select
+              value={filterClassId || 'all'}
+              onValueChange={(value) => setFilterClassId(value === 'all' ? '' : value)}
               disabled={!filterCampusId && availableClassesForFilter.length > 10}
             >
               <SelectTrigger>
-                <SelectValue placeholder="Filter by grade" />
+                <SelectValue placeholder={`Filter by ${s.grade.toLowerCase()}`} />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="">All grades</SelectItem>
+                <SelectItem value="all">{`All ${s.gradePlural.toLowerCase()}`}</SelectItem>
                 {availableClassesForFilter.map((classItem) => (
                   <SelectItem key={classItem.id} value={classItem.id}>
                     {classItem.name}
@@ -423,44 +500,42 @@ export const SectionTab = ({
         {/* Results Info */}
         {(searchFilter || filterCampusId || filterClassId) && (
           <div className="mb-4 text-sm text-muted-foreground">
-            Showing {filteredSections.length} of {sections.length} sections
+            Showing {filteredSections.length} of {sections.length} {s.sectionPlural.toLowerCase()}
           </div>
         )}
         
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead>Section Name</TableHead>
-              <TableHead>Grade</TableHead>
-              <TableHead>Campus</TableHead>
-              <TableHead className="w-[100px]">Actions</TableHead>
+              <TableHead>{s.campus}</TableHead>
+              <TableHead>{s.grade}</TableHead>
+              <TableHead>{s.section} Name</TableHead>
+              {canCreate && <TableHead className="w-[100px]">Actions</TableHead>}
             </TableRow>
           </TableHeader>
           <TableBody>
             {loading ? (
               <TableRow>
-                <TableCell colSpan={4} className="text-center py-4">
-                  <div className="flex items-center justify-center">
-                    <Loader2 className="h-6 w-6 animate-spin mr-2" />
-                    <span>Loading sections...</span>
-                  </div>
+                <TableCell colSpan={canCreate ? 4 : 3} className="text-center py-4">                  
+                  <Loader text={`Loading ${s.sectionPlural.toLowerCase()}...`} />                  
                 </TableCell>
               </TableRow>
             ) : filteredSections.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={4} className="text-center py-4 text-muted-foreground">
+                <TableCell colSpan={canCreate ? 4 : 3} className="text-center py-4 text-muted-foreground">
                   {sections.length === 0 
-                    ? "No sections available. Add your first section above."
-                    : "No sections match your search criteria."
+                    ? `No ${s.sectionPlural.toLowerCase()} available. Add your first ${s.section.toLowerCase()} above.`
+                    : `No ${s.sectionPlural.toLowerCase()} match your search criteria.`
                   }
                 </TableCell>
               </TableRow>
             ) : (
               paginatedSections.map((section) => (
                 <TableRow key={section.id}>
-                  <TableCell>{section.name}</TableCell>
-                  <TableCell>{getClassName(section.classId)}</TableCell>
                   <TableCell>{section.campusId ? getCampusName(section.campusId) : 'Not assigned'}</TableCell>
+                  <TableCell>{getClassName(section.classId)}</TableCell>
+                  <TableCell>{section.name}</TableCell>
+                  {canCreate && (
                   <TableCell>
                     <div className="flex gap-2">
                       <Button 
@@ -472,20 +547,66 @@ export const SectionTab = ({
                         <Pencil className="h-4 w-4" />
                       </Button>
                       
-                      <Button 
-                        variant="ghost" 
-                        size="icon" 
-                        onClick={() => handleSectionDelete(section.id)}
-                        disabled={loading || isDeleting === section.id}
-                      >
-                        {loading && isDeleting === section.id ? (
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                        ) : (
-                          <Trash2 className="h-4 w-4" />
-                        )}
-                      </Button>
+                      {(() => {
+                        const refInfo = sectionReferences[section.id];
+                        const isLinked = refInfo?.hasReferences || false;
+                        const message = refInfo?.message || '';
+
+                        if (isLinked) {
+                          return (
+                            <TooltipProvider>
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <span className="inline-flex">
+                                    <Button 
+                                      variant="ghost" 
+                                      size="icon"
+                                      disabled={true}
+                                      aria-disabled="true"
+                                      onClick={(e) => {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                      }}
+                                      className="text-red-400 hover:text-red-400 hover:bg-transparent cursor-not-allowed opacity-60"
+                                    >
+                                      <Trash2 className="h-4 w-4" />
+                                    </Button>
+                                  </span>
+                                </TooltipTrigger>
+                                <TooltipContent 
+                                  side="left" 
+                                  align="center" 
+                                  sideOffset={8} 
+                                  className="max-w-xs whitespace-normal text-left"
+                                >
+                                  <p className="text-xs leading-snug text-left">
+                                    {message}
+                                  </p>
+                                </TooltipContent>
+                              </Tooltip>
+                            </TooltipProvider>
+                          );
+                        }
+
+                        return (
+                          <Button 
+                            variant="ghost" 
+                            size="icon" 
+                            onClick={() => handleSectionDelete(section.id)}
+                            disabled={loading || isDeleting === section.id}
+                            className="text-red-600 hover:text-red-700 hover:bg-red-50"
+                          >
+                            {loading && isDeleting === section.id ? (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : (
+                              <Trash2 className="h-4 w-4" />
+                            )}
+                          </Button>
+                        );
+                      })()}
                     </div>
                   </TableCell>
+                  )}
                 </TableRow>
               ))
             )}
@@ -546,34 +667,34 @@ export const SectionTab = ({
         )}
 
         {/* Edit Dialog */}
-        {editingSection && (
+        {editingSection && canCreate && (
           <EditDialog
-            title="Edit Section"
-            description="Update the section details below"
-            fieldLabel="Section name"
+            title={`Edit ${s.section}`}
+            description={`Update the ${s.section.toLowerCase()} details below`}
+            fieldLabel={`${s.section} name`}
             value={editingSection.name}
-            open={isEditDialogOpen}
+            open={isEditDialogOpen && canCreate}
             onOpenChange={setIsEditDialogOpen}
             onChange={(value) => {
-              setEditingSection(prev => prev ? { ...prev, name: value } : null);
+              setEditingSection(prev => prev ? { ...prev, name: sanitizeSectionInput(value) } : null);
             }}
             onSave={handleEditSave}
             onClose={handleEditClose}
-            maxLength={50}
+            maxLength={sectionNameMaxLength}
             validationFunction={isValidSectionName}
-            validationMessage="Section name can be up to 50 characters"
+            validationMessage={sectionNameValidationMessage}
             isRequired={true}
             extraFields={[
               {
                 type: "select",
-                label: "Campus",
+                label: s.campus,
                 options: campuses.map(campus => ({ value: campus.id, label: campus.name })),
                 value: editingSection.campusId,
                 onChange: handleCampusChange
               },
               {
                 type: "select",
-                label: "Grade",
+                label: s.grade,
                 options: editingSection.campusId 
                   ? classes
                       .filter(cls => cls.campusId === editingSection.campusId)

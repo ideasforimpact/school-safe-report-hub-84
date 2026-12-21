@@ -1,7 +1,8 @@
 
 import React, { useEffect, useState } from 'react';
-import { Eye, Download, MessageCircle, FileSearch, MoreVertical, Trash, Loader2, Wrench, User, Clock, File } from 'lucide-react';
+import { Eye, Download, MessageCircle, FileSearch, MoreVertical, Trash, Loader2, Wrench, User, Clock, File, CheckCircle, XCircle, AlertTriangle } from 'lucide-react';
 import GovernmentEmblemIcon from '@/components/ui/GovernmentEmblemIcon';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -11,7 +12,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
-import { formatDistanceToNow, format } from 'date-fns';
 import {
   Table,
   TableBody,
@@ -21,22 +21,25 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { VerificationDocument } from '@/types/employeeVerification';
-import { Badge } from '@/components/ui/badge';
 import VerificationStatusBadge from '../VerificationStatusBadge';
 import { getDocumentIcon, formatDocumentTypeName, getManualVerificationDisplayName } from '../utils/documentUtils';
+import { DOCUMENT_STATUS_NAME, VERIFIED_BY_LABEL } from '@/constant/documentVerificationConstant';
 import { useEmployeeVerification } from '@/contexts/employee-verification';
 import { useToast } from '@/hooks/use-toast';
+import {formatDate} from '@/lib/Dateformat';
 import { formatSupabaseUrl, isPdfFile } from '@/types/fileTypes';
-import AadharDetailsDialog from './AadharDetailsDialog';
-import PanDetailsDialog from '../document-card/PanDetailsDialog';
-import VoterIdDetailsDialog from '../document-card/VoterIdDetailsDialog';
-import DrivingLicenseDetailsDialog from '../document-card/DrivingLicenseDetailsDialog';
 import BankStatementDetailsDialog from '../document-card/BankStatementDetailsDialog';
-import PassportDetailsDialog from '../document-card/PassportDetailsDialog';
 import DocumentCommentsDialog from '../DocumentCommentsDialog';
 import FilesDialog from '../form/FilesDialog';
 import { useAuth } from '@/contexts/AuthContext';
-
+import GovernmentVerificationPopup, { GovernmentDocumentType } 
+from '../document-card/GovernmentVerificationPopup';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 interface DocumentsTableProps {
   documents: VerificationDocument[];
   onViewDocument: (documentImage: string) => void;
@@ -44,6 +47,8 @@ interface DocumentsTableProps {
   onVerifyDocument: (documentId: string) => void;
   onDocumentAction?: () => void;
   onQuickVerify?: (documentId: string, method: 'api' | 'manual') => void;
+  onViewGovernment?: (doc: VerificationDocument) => void;
+  isReadOnly?: boolean;
 }
 
 const DocumentsTable: React.FC<DocumentsTableProps> = ({
@@ -53,11 +58,13 @@ const DocumentsTable: React.FC<DocumentsTableProps> = ({
   onVerifyDocument,
   onDocumentAction,
   onQuickVerify,
+  onViewGovernment,
+  isReadOnly = false,
 }) => {
-  const { documentStatuses, deleteDocument, employees, fetchEmployeeDocuments } = useEmployeeVerification();
+  const { deleteDocument, fetchEmployeeDocuments } = useEmployeeVerification();
   const { toast } = useToast();
   const { user } = useAuth();
-  const clientId = (user as any)?.client_id || (user as any)?.clientId || '';
+  const clientId = user?.clientId || '';
   
   // State for delete confirmation dialog
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
@@ -68,24 +75,47 @@ const DocumentsTable: React.FC<DocumentsTableProps> = ({
   const [filesDialogOpen, setFilesDialogOpen] = useState(false);
   const [selectedDocumentId, setSelectedDocumentId] = useState<string | null>(null);
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string | null>(null);
-  const [selectedFiles, setSelectedFiles] = useState<any[]>([]);
+  const [selectedFiles, setSelectedFiles] = useState<{ fileName: string; size: number; url?: string; path?: string }[]>([]);
   const [selectedVerificationType, setSelectedVerificationType] = useState<string>('police');
-  const [selectedDocumentDetails, setSelectedDocumentDetails] = React.useState<any>(null);
-  const [dialogOpen, setDialogOpen] = React.useState(false);
-  const [panDialogOpen, setPanDialogOpen] = React.useState(false);
-  const [voterIdDialogOpen, setVoterIdDialogOpen] = React.useState(false);
-  const [drivingLicenseDialogOpen, setDrivingLicenseDialogOpen] = React.useState(false);
   const [bankStatementDialogOpen, setBankStatementDialogOpen] = React.useState(false);
-  const [passportDialogOpen, setPassportDialogOpen] = React.useState(false);
   const [commentsDialogOpen, setCommentsDialogOpen] = React.useState(false);
-  const [selectedPanDetails, setSelectedPanDetails] = React.useState<any>(null);
-  const [selectedVoterIdDetails, setSelectedVoterIdDetails] = React.useState<any>(null);
-  const [selectedDrivingLicenseDetails, setSelectedDrivingLicenseDetails] = React.useState<any>(null);
-  const [selectedBankStatementDetails, setSelectedBankStatementDetails] = React.useState<any>(null);
-  const [selectedPassportDetails, setSelectedPassportDetails] = React.useState<any>(null);
-  const [selectedVerificationHistory, setSelectedVerificationHistory] = React.useState<any[]>([]);
+  const [selectedBankStatementDetails, setSelectedBankStatementDetails] = React.useState<Record<string, unknown> | null>(null);
+  const [selectedVerificationHistory, setSelectedVerificationHistory] = React.useState<NonNullable<NonNullable<VerificationDocument['params']>['verification_history']>>([]);
   const [filesCountOverrides, setFilesCountOverrides] = useState<Record<string, number>>({});
-  
+
+  const [govPopupOpen, setGovPopupOpen] = useState(false);
+  const [selectedGovType, setSelectedGovType] =
+    useState<GovernmentDocumentType>("driving_license");
+  const [selectedGovData, setSelectedGovData] = useState<Record<string, unknown> | null>(null);
+
+  const parseDoe = (dateStr: string | undefined) => {
+    if (!dateStr) return null;
+    const parts = dateStr.split('/');
+    if (parts.length === 3 && parts[0].length <= 2) {
+      const [d, m, y] = parts.map(Number);
+      return new Date(y, m - 1, d);
+    }
+    return new Date(dateStr);
+  };
+
+  const getDrivingLicenseDoe = (doc: VerificationDocument): string | undefined => {
+    const successLog = doc.latestSuccessLog;
+    if (successLog?.response && (successLog.response.success === true || successLog.response.status_code === 200)) {
+      const raw = successLog.response?.data;
+      const data = raw?.data?.data || raw?.data || raw;
+      if (data?.doe) return data.doe;
+    }
+
+    // Fallback for documents not yet written to employee_verification_audit_log.
+    const govLog = doc.employee_docs_log?.find(log =>
+      log.response && (log.response.success === true || log.response.status_code === 200)
+    );
+    if (!govLog) return undefined;
+    const raw = govLog.response?.data;
+    const data = raw?.data?.data || raw?.data || raw;
+    return data?.doe;
+  };
+
   // Log documents for debugging
   console.log('DocumentsTable - All documents:', documents);
   
@@ -118,9 +148,9 @@ const DocumentsTable: React.FC<DocumentsTableProps> = ({
     });
   };
 
-  const handleFilesClick = (documentId: string, employeeId: string, files: any[]) => {
+  const handleFilesClick = (documentId: string, employeeId: string, files: { fileName: string; size: number; url?: string; path?: string }[]) => {
     const doc = documents.find(d => d.id === documentId);
-    const verificationType = (doc?.params as any)?.selected || 'manual';
+    const verificationType = (doc?.params?.selected as string | undefined) || 'manual';
     setSelectedDocumentId(documentId);
     setSelectedEmployeeId(employeeId);
     setSelectedFiles(files);
@@ -244,19 +274,18 @@ const DocumentsTable: React.FC<DocumentsTableProps> = ({
   };
   
   const getDocumentStatusName = (document: VerificationDocument): string | undefined => {
-    if (!document.documentStatusId || document.verificationStatus !== 'verified' || documentStatuses.length === 0) {
+    if (document.verificationStatus !== 'verified' && document.verificationStatus !== 'completed') {
       return undefined;
     }
-    
-    const status = documentStatuses.find(s => s.id === document.documentStatusId);
-    return status?.name;
+
+    return document.documentStatusName || undefined;
   };
 
   const handleCommentsClick = (doc: VerificationDocument) => {
     console.log('DocumentsTable - Comments button clicked for document:', doc);
     
     // Get verification history from params
-    const verificationHistory = (doc.params as any)?.verification_history || [];
+    const verificationHistory = doc.params?.verification_history || [];
     setSelectedVerificationHistory(verificationHistory);
     setSelectedDocumentId(doc.id);
     setCommentsDialogOpen(true);
@@ -267,148 +296,59 @@ const DocumentsTable: React.FC<DocumentsTableProps> = ({
     });
   };
 
-  const handleBadgeClick = (doc: VerificationDocument) => {
-    console.log('DocumentsTable - Badge clicked for document:', doc);
-    console.log('DocumentsTable - cron_log data:', doc.cronLog);
-    
-    const hasLogs = !!doc.employee_docs_log && doc.employee_docs_log.length > 0;
-    const apiResponse: any = (doc as any).api_response_data;
-    
-    const docType = doc.documentTypeName?.toLowerCase();
-    console.log('DocumentsTable - Document type (lowercase):', docType);
-    setSelectedDocumentId(doc.id);
-    
-    if (docType?.includes('aadhar')) {
-      if (apiResponse) {
-        setSelectedDocumentDetails({
-          timestamp: (doc as any).api_verification_date || doc.updatedAt,
-          action: 'api_verification',
-          response: apiResponse
-        });
-      } else if (hasLogs) {
-      const verificationLog = doc.employee_docs_log
-          .filter(log => log.action === 'verify_aadhar_otp' && log.response)
-        .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())[0];
-      setSelectedDocumentDetails(verificationLog || doc.employee_docs_log[0]);
-      }
-      setDialogOpen(true);
-      toast({
-        title: "Viewing Aadhar verification details",
-        description: "Showing verification information for this document."
-      });
-    } 
-    else if (docType === 'pan') {
-      if (apiResponse) {
-        setSelectedPanDetails(apiResponse);
-        setPanDialogOpen(true);
-        toast({ title: "Viewing PAN verification details", description: "Showing verification information for this document." });
-      } else if (hasLogs) {
-        const panVerificationLog = doc.employee_docs_log.find(log => log.action === 'verify_pan_api' && log.response);
-      if (panVerificationLog) {
-        setSelectedPanDetails(panVerificationLog.response);
-        setPanDialogOpen(true);
-          toast({ title: "Viewing PAN verification details", description: "Showing verification information for this document." });
-        }
-      }
-    }
-    else if (docType === 'passport') {
-      if (apiResponse) {
-        setSelectedPassportDetails(apiResponse);
-        setPassportDialogOpen(true);
-        toast({ title: 'Viewing Passport verification details', description: 'Showing verification information for this document.' });
-      } else if (hasLogs) {
-        const passportLog = doc.employee_docs_log?.find(log => log.action === 'verify_passport_api' && log.response);
-        if (passportLog) {
-          setSelectedPassportDetails(passportLog.response);
-          setPassportDialogOpen(true);
-          toast({ title: 'Viewing Passport verification details', description: 'Showing verification information for this document.' });
-        }
-      }
-    }
-    else if (docType === 'voter_id') {
-      if (apiResponse) {
-        setSelectedVoterIdDetails(apiResponse);
-        setVoterIdDialogOpen(true);
-        toast({ title: "Viewing Voter ID verification details", description: "Showing verification information for this document." });
-      } else if (hasLogs) {
-        const voterIdVerificationLog = doc.employee_docs_log.find(log => log.action === 'verify_voter_id_api' && log.response);
-      if (voterIdVerificationLog) {
-        setSelectedVoterIdDetails(voterIdVerificationLog.response);
-        setVoterIdDialogOpen(true);
-          toast({ title: "Viewing Voter ID verification details", description: "Showing verification information for this document." });
-        }
-      }
-    }
-    else if (docType?.includes('driving') || docType?.includes('license')) {
-      if (apiResponse) {
-        setSelectedDrivingLicenseDetails(apiResponse);
-        setDrivingLicenseDialogOpen(true);
-        toast({ title: "Viewing Driving License verification details", description: "Showing verification information for this document." });
-      } else if (hasLogs) {
-        const drivingLicenseLog = doc.employee_docs_log?.find(log => (log.action?.includes('driving') || log.action?.includes('license')) && log.response);
-        if (drivingLicenseLog) {
-          setSelectedDrivingLicenseDetails(drivingLicenseLog.response);
-          setDrivingLicenseDialogOpen(true);
-          toast({ title: "Viewing Driving License verification details", description: "Showing verification information for this document." });
-        }
-      }
-    }
-    else if (docType === 'bank account' || docType?.includes('bank')) {
-      if (apiResponse) {
-        setSelectedBankStatementDetails(apiResponse);
-        setBankStatementDialogOpen(true);
-        toast({ title: "Viewing Bank Account verification details", description: "Showing verification information for this document." });
-      } else if (hasLogs) {
-        const bankVerificationLog = doc.employee_docs_log?.find(log => log.action === 'bank_verification' && log.response);
-        if (bankVerificationLog) {
-          setSelectedBankStatementDetails(bankVerificationLog.response);
-          setBankStatementDialogOpen(true);
-          toast({ title: "Viewing Bank Account verification details", description: "Showing verification information for this document." });
-      } else {
-          toast({ title: "No verification details", description: "No bank verification details available for this document." });
-        }
-      }
-    }
-  };
+// const handleBadgeClick = (doc: VerificationDocument) => {
+//   console.log("Badge clicked:", doc);
+
+//   const logs = doc.employee_docs_log || [];
+//   const docType = doc.documentTypeName?.toLowerCase();
+
+//   // Extract only government API response
+//   const govLog = logs.find(
+//     (log) =>
+//       log.action?.includes("verify") &&
+//       log.response &&
+//       (log.response.success === true || log.response.status_code === 200)
+//   );
+
+//   if (!govLog) {
+//     console.log("No Government API response found");
+//     return;
+//   }
+
+//   // Government APIs return wrapped data
+//   const governmentData = govLog.response?.data;
+
+//   if (!governmentData) {
+//     console.log("Government response has no data field");
+//     return;
+//   }
+
+//   console.log("Government API Data:", governmentData);
+
+//   setSelectedGovType(docType as GovernmentDocumentType);
+//   setSelectedGovData(
+//   normalizeApiData(governmentData, docType as GovernmentDocumentType),
+//   );
+//   setGovPopupOpen(true);
+// };
 
   // Helper function to check if document has comments
   const hasVerificationHistory = (doc: VerificationDocument): boolean => {
-    const verificationHistory = (doc.params as any)?.verification_history;
+    const verificationHistory = doc.params?.verification_history;
     return Array.isArray(verificationHistory) && verificationHistory.length > 0;
   };
 
-  // Helper to get "Verified by" employee name using verifiedByEmployeeId
-  const getVerifiedByName = (doc: VerificationDocument): string | undefined => {
-    // First check if we have verifiedByEmployeeId (new system)
-    if (doc.verifiedByEmployeeId && employees.length > 0) {
-      const employee = employees.find(emp => emp.id === doc.verifiedByEmployeeId);
-      if (employee) {
-        const fullName = `${employee.firstName || ''} ${employee.lastName || ''}`.trim() || employee.name || employee.email;
-        return fullName.charAt(0).toUpperCase() + fullName.slice(1);
-      }
-    }
-    
-    // Fallback to verification history (old system)
-    const history = (doc.params as any)?.verification_history;
-    if (!Array.isArray(history) || history.length === 0) return undefined;
-    const withUser = history.filter((e: any) => e && e.verified_by);
-    if (withUser.length === 0) return undefined;
-    withUser.sort((a: any, b: any) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-    const verifiedBy = withUser[0].verified_by as string;
-    return verifiedBy.charAt(0).toUpperCase() + verifiedBy.slice(1);
-  };
-  
   // Helper function to get proper document number display
   const getDisplayDocumentNumber = (doc: VerificationDocument): string => {
     const docType = doc.documentTypeName?.toLowerCase();
     
     if (docType === 'manual') {
       // For manual documents, show the proper verification name
-      const selected = (doc.params as any)?.selected;
+      const selected = doc.params?.selected as string | undefined;
       return getManualVerificationDisplayName(selected) || 'Manual Verification';
     } else if (docType === 'other_documents' || docType === 'other') {
       // For other documents, show the document name provided during upload
-      const documentName = (doc.params as any)?.document_name;
+      const documentName = doc.params?.document_name as string | undefined;
       return documentName || 'Other Document';
     } else {
       // For standard documents (Aadhar, PAN, etc.), show the document number
@@ -417,6 +357,7 @@ const DocumentsTable: React.FC<DocumentsTableProps> = ({
   };
   // Handle delete document
   const handleDeleteDocument = async (documentId: string) => {
+    if (isReadOnly) return;
     try {
       setIsDeleting(true);
       await deleteDocument(documentId);
@@ -445,6 +386,7 @@ const DocumentsTable: React.FC<DocumentsTableProps> = ({
 
   // Open delete confirmation dialog
   const openDeleteDialog = (documentId: string) => {
+    if (isReadOnly) return;
     setDocumentToDelete(documentId);
     setDeleteDialogOpen(true);
   };
@@ -467,22 +409,131 @@ const DocumentsTable: React.FC<DocumentsTableProps> = ({
             {sortDocumentsByStatus(documents).map((doc) => {
               const statusName = getDocumentStatusName(doc);
               const hasLogs = !!doc.employee_docs_log && doc.employee_docs_log.length > 0;
-              const isGovernanceVerified = doc.verificationStatus === 'verified' && statusName === 'governance';
+              const isGovernanceVerified = doc.verificationStatus === 'verified' && statusName === DOCUMENT_STATUS_NAME.GOVERNANCE;
               const docType = doc.documentTypeName?.toLowerCase();
               const showCommentsIcon = docType === 'other' && hasVerificationHistory(doc);
-              
+              const hasVerifyApi =
+                onQuickVerify &&
+                docType !== 'other' &&
+                docType !== 'other_documents' &&
+                docType !== 'manual';
+
+              const hasVerifyManual =
+                onQuickVerify && docType !== 'manual';
               return (
                 <TableRow key={doc.id}>
                   <TableCell>
                     <div className="flex items-center gap-2">
                       {getDocumentIcon(doc.documentTypeName || '')}
-                      <span className="capitalize">
+                      <span className="capitalize flex items-center gap-1 flex-wrap">
                         {(() => {
                           const docType = doc.documentTypeName?.toLowerCase();
+                          if (docType === 'driving_license') {
+                          const doe = getDrivingLicenseDoe(doc);
+
+                         const today = new Date();
+                          today.setHours(0, 0, 0, 0);
+
+                          const expiryDate = parseDoe(doe);
+
+                          const sixMonthsLater = new Date();
+                          sixMonthsLater.setMonth(sixMonthsLater.getMonth() + 6);
+
+                          const isExpired =
+                            expiryDate ? expiryDate < today : false;
+
+                          const isExpiringSoon =
+                            expiryDate
+                              ? expiryDate >= today && expiryDate <= sixMonthsLater
+                              : false;
+
+                          const isValid =
+                            expiryDate ? expiryDate > sixMonthsLater : false;
+
+                          const getMonthDiff = (from: Date, to: Date) =>
+                            (to.getFullYear() - from.getFullYear()) * 12 + (to.getMonth() - from.getMonth());
+
+                          const monthsExpired = isExpired && expiryDate ? getMonthDiff(expiryDate, today) : 0;
+                          const monthsUntilExpiry = isExpiringSoon && expiryDate ? getMonthDiff(today, expiryDate) : 0;
+
+                          return (
+                            <TooltipProvider>
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <span className="inline-flex items-center gap-2 whitespace-nowrap">
+                                    <span>
+                                      {formatDocumentTypeName(doc.documentTypeName || '')}
+                                    </span>
+
+                                    {doe && (
+                                      <>
+                                        {isExpired ? (
+                                          <span className="inline-flex items-center gap-1 text-red-600 text-xs font-medium">
+                                            <XCircle className="h-4 w-4" />
+                                            Expired
+                                          </span>
+                                        ) : isExpiringSoon ? (
+                                          <span className="inline-flex items-center gap-1 text-yellow-600 text-xs font-medium">
+                                            <AlertTriangle className="h-4 w-4" />
+                                            Expiring Soon
+                                          </span>
+                                        ) : (
+                                          <span className="inline-flex items-center gap-1 text-green-600 text-xs font-medium">
+                                            <CheckCircle className="h-4 w-4" />
+                                            Valid
+                                          </span>
+                                        )}
+                                        {expiryDate && (
+                                          <span className="text-xs text-gray-500 font-normal">
+                                            (Exp: {formatDate(expiryDate)})
+                                          </span>
+                                        )}
+                                      </>
+                                    )}
+                                  </span>
+                                </TooltipTrigger>
+
+                                <TooltipContent
+                                  side="bottom"
+                                  align="start"
+                                  sideOffset={4}
+                                  collisionPadding={16}
+                                  className={`text-xs px-2 py-1 ${
+                                    isExpired
+                                      ? "bg-red-600 text-white"
+                                      : isExpiringSoon
+                                      ? "bg-yellow-500 text-white"
+                                      : "bg-green-600 text-white"
+                                  }`}
+                                >
+                                  {isExpired
+                                    ? `Driving License Expired${monthsExpired > 0 ? ` · ${monthsExpired} month${monthsExpired > 1 ? "s" : ""} ago` : " · less than a month ago"}`
+                                    : isExpiringSoon
+                                    ? `Driving License Expiring Soon${monthsUntilExpiry > 0 ? ` · ${monthsUntilExpiry} month${monthsUntilExpiry > 1 ? "s" : ""} remaining` : " · less than a month remaining"}`
+                                    : "Valid Driving License"}
+                                </TooltipContent>
+                              </Tooltip>
+                            </TooltipProvider>
+                          );
+                        }
                           // For manual and other document types, show the custom document name
                           if (docType === 'manual' || docType === 'other' || docType === 'other_documents') {
                             const customName = doc.params?.document_name;
                             if (customName) {
+                              // For "other" document types, truncate display to 100 chars with tooltip
+                              if (docType === 'other' || docType === 'other_documents') {
+                                const truncated = customName.length > 100 
+                                  ? `${customName.slice(0, 100)}...` 
+                                  : customName;
+                                return (
+                                  <span 
+                                    className="inline-block max-w-[380px] truncate align-middle"
+                                    title={customName}
+                                  >
+                                    {truncated}
+                                  </span>
+                                );
+                              }
                               return customName;
                             }
                             // For manual documents, show the verification type if available
@@ -502,6 +553,7 @@ const DocumentsTable: React.FC<DocumentsTableProps> = ({
                                 selected: doc.params?.selected,
                                 hasOtherType: !!doc.params?.otherType,
                                 hasSelected: !!doc.params?.selected,
+                                valid:doc.audit?.responce.data.doe,
                                 // Check all possible fields
                                 allParamsKeys: Object.keys(doc.params || {}),
                                 documentTypeName: doc.documentTypeName,
@@ -531,32 +583,26 @@ const DocumentsTable: React.FC<DocumentsTableProps> = ({
                         
                         // Determine label based on actual database status
                         let labelOverride: string | undefined;
-                        
+
                         if (isApiFailedWithReason) {
-                          labelOverride = 'Verification Rejected';
-                        } else if (doc.verificationStatus === 'verified') {
-                          // Check the actual status name from database
-                          if (statusName === 'governance') {
-                            labelOverride = 'Verified by Government';
-                          } else if (statusName === 'manual') {
-                            labelOverride = 'Verified by Manual';
-                          } else if (doc.verifiedByEmployeeId) {
-                            // Fallback: if verified_by is set but status name is not available
-                            labelOverride = 'Verified by Manual';
-                          }
-                          // If statusName is undefined or something else, don't override (use default badge)
+                          labelOverride = 'Rejected';
                         }
+                        // Otherwise use the default badge text (Verified / Pending / Failed)
 
                         // Only make badge clickable for "Verified by Government" (governance status)
                         // "Verified by Manual" should not be clickable
-                        const shouldBeClickable = doc.verificationStatus !== 'pending' && statusName === 'governance';
+                        const shouldBeClickable = doc.verificationStatus !== 'pending' && statusName === DOCUMENT_STATUS_NAME.GOVERNANCE;
                         
                         return (
                           <VerificationStatusBadge 
                             status={doc.verificationStatus} 
                             documentStatusName={statusName}
                             isGovernance={isGovernanceVerified}
-                            onClick={shouldBeClickable ? () => handleBadgeClick(doc) : undefined}
+                            onClick={
+                              shouldBeClickable && onViewGovernment
+                                ? () => onViewGovernment(doc)
+                                : undefined
+                            }
                             documentLogs={doc.employee_docs_log}
                             documentId={doc.id}
                             documentType={docType}
@@ -578,256 +624,134 @@ const DocumentsTable: React.FC<DocumentsTableProps> = ({
                           <MessageCircle className="h-4 w-4" />
                         </Button>
                       )}
-      {/* Passport Details Dialog */}
-      <PassportDetailsDialog
-        open={passportDialogOpen}
-        onOpenChange={setPassportDialogOpen}
-        passportDetails={selectedPassportDetails}
-        documentId={selectedDocumentId}
-        onVerificationUpdate={onDocumentAction}
-        readOnly={true}
-      />
+      
                     </div>
                   </TableCell>
                   {/* Verified by Column */}
                   <TableCell>
-                    {(() => {
-                      // For manual documents, show "SafeSchool - date time" using latest verification history
-                      if (docType === 'manual') {
-                        const history = (doc.params as any)?.verification_history;
-                        if (Array.isArray(history) && history.length > 0) {
-                          const latest = [...history].sort((a: any, b: any) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())[0];
-                          const ts = latest?.timestamp || doc.updatedAt;
-                          return (
-                            <span className="text-sm text-gray-900">
-                              SafeSchool{ts ? ` - ${format(new Date(ts), 'MMM dd, h:mm a')}` : ''}
-                            </span>
-                          );
-                        }
-                        // Fallback to updatedAt if no history
-                        if (doc.updatedAt) {
-                          return (
-                            <span className="text-sm text-gray-900">SafeSchool - {format(new Date(doc.updatedAt), 'MMM dd, h:mm a')}</span>
-                          );
-                        }
-                        return <span className="text-muted-foreground">—</span>;
-                      }
-                      const name = getVerifiedByName(doc);
-                      const updatedAt = doc.updatedAt;
-                      
-                      return name ? (
-                        <span className="text-sm text-gray-900">
-                          {name}{updatedAt && ` on ${format(new Date(updatedAt), 'MMM dd, h:mm a')}`}
-                        </span>
-                      ) : (
-                        <span className="text-muted-foreground">—</span>
-                      );
-                    })()}
+                    {statusName === DOCUMENT_STATUS_NAME.GOVERNANCE ? (
+                      <Badge className="gap-1 px-2 py-1 font-medium text-xs bg-blue-100 text-blue-800 border-blue-200">
+                        {VERIFIED_BY_LABEL.GOVERNMENT}
+                      </Badge>
+                    ) : statusName === DOCUMENT_STATUS_NAME.BACKOFFICE || statusName === DOCUMENT_STATUS_NAME.COMPLETED ? (
+                      <Badge className="gap-1 px-2 py-1 font-medium text-xs bg-purple-100 text-purple-800 border-purple-200">
+                        {VERIFIED_BY_LABEL.BACKOFFICE}
+                      </Badge>
+                    ) : statusName === DOCUMENT_STATUS_NAME.MANUAL || doc.verifiedByEmployeeId ? (
+                      <Badge className="gap-1 px-2 py-1 font-medium text-xs bg-gray-100 text-gray-800 border-gray-200">
+                        {VERIFIED_BY_LABEL.MANUAL}
+                      </Badge>
+                    ) : (
+                      <span className="text-muted-foreground">—</span>
+                    )}
                   </TableCell>
                   
                   {/* Actions Column */}
-                  <TableCell className="text-right">
-                    {(() => {
-                      // Check if document is verified via API method (governance status)
-                      // Only hide buttons when verified by Government/API, not when verified manually
-                      // Priority: Check statusName first (most reliable indicator)
-                      const isApiVerified = doc.verificationStatus === 'verified' && statusName === 'governance';
-                      
-                      // Hide buttons only if verified via API/governance
-                      // Manual verification should still show buttons
-                      const hasVerifyApi = onQuickVerify && docType !== 'other' && docType !== 'other_documents' && docType !== 'manual' && !isApiVerified;
-                      const hasVerifyManual = onQuickVerify && docType !== 'manual' && !isApiVerified;
-                      
-                      // Special handling for manual documents
-                      if (docType === 'manual') {
-                        const docUrl = (doc.params as any)?.document_url || doc.documentImage;
-                        // Use documents_files column
-                        const filesFromDb = (doc as any).documents_files || [];
-                        const overrideCount = filesCountOverrides[doc.id];
-                        const hasFiles = overrideCount !== undefined ? overrideCount > 0 : (Array.isArray(filesFromDb) && filesFromDb.length > 0);
-                        console.log({ filesFromDb, overrideCount, hasFiles }, "FilesData");
-                        
-                        
-                        return (
-                          <div className="flex items-center justify-end space-x-2 w-full">
-                            {/* Files button - only if document has files */}
-                            {hasFiles && (
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={() => handleFilesClick(doc.id, doc.employeeId, filesFromDb)}
-                                title="View and Manage Files"
-                                className="h-8 px-2 text-blue-600 hover:text-blue-700 hover:bg-blue-50 border-blue-200"
-                              >
-                                <File className="h-4 w-4 mr-1" />
-                                Files
-                              </Button>
-                            )}
-                            
-                            {/* Delete button for manual documents */}
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              onClick={() => openDeleteDialog(doc.id)}
-                              title="Delete Document"
-                              className="h-8 w-8 p-0 text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200"
-                            >
-                              <Trash className="h-4 w-4" />
-                            </Button>
-                          </div>
-                        );
-                      }
-                      
-                      // If has Verify API, use left alignment (normal flow)
-                      if (hasVerifyApi) {
-                        return (
-                          <div className="flex items-center justify-center space-x-2">
-      <Button
-        variant="verifyApi"
-        size="sm"
-        onClick={() => onQuickVerify(doc.id, 'api')}
-        title={`Government API verification${doc.documentTypeName ? ` for ${doc.documentTypeName}` : ''}`}
-        className="border border-gray-300 hover:border-gray-400 bg-gray-50/90 hover:bg-gray-100/95 backdrop-blur-sm shadow-sm hover:shadow-md transition-all duration-200"
-      >
-        <GovernmentEmblemIcon size={18} />
-      </Button>
-                            
-                            {hasVerifyManual && (
-                              <Button
-                                variant="verifyManual"
-                                size="sm"
-                                onClick={() => onQuickVerify(doc.id, 'manual')}
-                                title={`Manual verification${doc.documentTypeName ? ` for ${doc.documentTypeName}` : ''}`}
-                              >
-                                <Wrench className="h-4 w-4" />
-                                <span>Verify Manual</span>
-                              </Button>
-                            )}
-                            
-                            {showCommentsIcon && (
-                              <Button 
-                                variant="outline" 
-                                size="sm"
-                                onClick={() => handleCommentsClick(doc)}
-                                title="View comments and verification history"
-                                className="bg-blue-50 hover:bg-blue-100 text-blue-700 border-blue-200"
-                              >
-                                <MessageCircle className="h-4 w-4" />
-                                <span className="sr-only">Comments</span>
-      </Button>
-    )}
+               <TableCell className="text-right">
+                    <div className="flex items-center justify-end gap-2 w-full whitespace-nowrap">
 
-                            {/* Actions Menu Dropdown */}
-                            {(() => { const docUrl = (doc.params as any)?.document_url || doc.documentImage; return (
-                            <DropdownMenu>
-                              <DropdownMenuTrigger asChild>
-                                <Button variant="outline" size="sm" title="More actions" className="ml-auto">
-                                  <MoreVertical className="h-4 w-4" />
-                                  <span className="sr-only">More actions</span>
-                                </Button>
-                              </DropdownMenuTrigger>
-                              <DropdownMenuContent align="end" className="w-40 bg-white border shadow-lg z-50">
-                                {docUrl && (
-                                  <>
-                                    <DropdownMenuItem 
-                                      onClick={() => handleViewDocument(docUrl)}
-                                      className="cursor-pointer"
-                                    >
-                                      <Eye className="h-4 w-4 mr-2" />
-                                      View
-                                    </DropdownMenuItem>
-                                    <DropdownMenuItem 
-                                      onClick={() => handleDownloadDocument(docUrl)}
-                                      className="cursor-pointer"
-                                    >
-                                      <Download className="h-4 w-4 mr-2" />
-                                      Download
-                                    </DropdownMenuItem>
-                                  </>
-                                )}
-                                <DropdownMenuSeparator />
-                                <DropdownMenuItem 
-                                  onClick={() => openDeleteDialog(doc.id)}
-                                  className="cursor-pointer text-red-600 focus:text-red-600"
-                                >
-                                  <Trash className="h-4 w-4 mr-2" />
-                                  Delete
-                                </DropdownMenuItem>
-                              </DropdownMenuContent>
-                            </DropdownMenu>
-                            ); })()}
-                          </div>
-                        );
-                      } 
-                      
-                      // If no Verify API, use right alignment for Verify Manual and menu
-                      return (
-                        <div className="flex items-center justify-end space-x-2 w-full">
-                          {hasVerifyManual && (
-      <Button
-        variant="verifyManual"
-        size="sm"
-        onClick={() => onQuickVerify(doc.id, 'manual')}
-        title={`Manual verification${doc.documentTypeName ? ` for ${doc.documentTypeName}` : ''}`}
-      >
-        <Wrench className="h-4 w-4" />
-        <span>Verify Manual</span>
-      </Button>
-    )}
-                          
-                       {showCommentsIcon && (
-                         <Button 
-                           variant="outline" 
-                           size="sm"
-                           onClick={() => handleCommentsClick(doc)}
-                           title="View comments and verification history"
-                           className="bg-blue-50 hover:bg-blue-100 text-blue-700 border-blue-200"
-                         >
-                           <MessageCircle className="h-4 w-4" />
-                           <span className="sr-only">Comments</span>
-                         </Button>
-                       )}
-                       
-                       {/* Actions Menu Dropdown */}
-                       <DropdownMenu>
-                         <DropdownMenuTrigger asChild>
-                           <Button variant="outline" size="sm" title="More actions" className="ml-auto">
-                             <MoreVertical className="h-4 w-4" />
-                             <span className="sr-only">More actions</span>
-                           </Button>
-                         </DropdownMenuTrigger>
-                         <DropdownMenuContent align="end" className="w-40 bg-white border shadow-lg z-50">
-                           {(doc.documentImage || (doc.params as any)?.document_url) && (
-                             <>
-                               <DropdownMenuItem 
-                                 onClick={() => handleViewDocument((doc.params as any)?.document_url || doc.documentImage)}
-                                 className="cursor-pointer"
-                               >
-                                 <Eye className="h-4 w-4 mr-2" />
-                                 View
-                               </DropdownMenuItem>
-                               <DropdownMenuItem 
-                                 onClick={() => handleDownloadDocument((doc.params as any)?.document_url || doc.documentImage)}
-                                 className="cursor-pointer"
-                               >
-                                 <Download className="h-4 w-4 mr-2" />
-                                 Download
-                               </DropdownMenuItem>
-                             </>
-                           )}
-                            <DropdownMenuSeparator />
-                            <DropdownMenuItem 
+                      {/* API Verify */}
+                      {!isReadOnly && hasVerifyApi  && (
+                        <Button
+                          variant="verifyApi"
+                          size="sm"
+                          onClick={() => onQuickVerify(doc.id, 'api')}
+                          className="h-8 px-2"
+                          title="Government API verification"
+                        >
+                          <GovernmentEmblemIcon size={18} />
+                        </Button>
+                      )}
+
+                      {/* Manual Verify */}
+                      {!isReadOnly && hasVerifyManual && (
+                        <Button
+                          variant="verifyManual"
+                          size="sm"
+                          onClick={() => onQuickVerify(doc.id, 'manual')}
+                          className="h-8"
+                        >
+                          <Wrench className="h-4 w-4" />
+                          <span className="ml-1">Verify Manual</span>
+                        </Button>
+                      )}
+
+                      {/* Files (manual docs only) */}
+                      {docType === 'manual' && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() =>
+                            handleFilesClick(
+                              doc.id,
+                              doc.employeeId,
+                              doc.documents_files || []
+                            )
+                          }
+                          className="h-8"
+                        >
+                          <File className="h-4 w-4 mr-1" />
+                          Files
+                        </Button>
+                      )}
+
+                      {/* Actions menu */}
+                      {(!isReadOnly || doc.documentImage || (doc.params?.document_url as string | undefined)) && (
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="h-8 w-8 p-0"
+                          >
+                            <MoreVertical className="h-4 w-4" />
+                          </Button>
+                        </DropdownMenuTrigger>
+
+                        <DropdownMenuContent align="end" className="w-40">
+                          {(doc.documentImage || (doc.params?.document_url as string | undefined)) && (
+                            <>
+                              <DropdownMenuItem
+                                onClick={() =>
+                                  handleViewDocument(
+                                    (doc.params?.document_url as string | undefined) ||
+                                      doc.documentImage
+                                  )
+                                }
+                              >
+                                <Eye className="h-4 w-4 mr-2" />
+                                View
+                              </DropdownMenuItem>
+
+                              <DropdownMenuItem
+                                onClick={() =>
+                                  handleDownloadDocument(
+                                    (doc.params?.document_url as string | undefined) ||
+                                      doc.documentImage
+                                  )
+                                }
+                              >
+                                <Download className="h-4 w-4 mr-2" />
+                                Download
+                              </DropdownMenuItem>
+
+                              <DropdownMenuSeparator />
+                            </>
+                          )}
+
+                          {!isReadOnly && (
+                            <DropdownMenuItem
                               onClick={() => openDeleteDialog(doc.id)}
-                              className="cursor-pointer text-red-600 focus:text-red-600"
+                              className="text-red-600"
                             >
                               <Trash className="h-4 w-4 mr-2" />
                               Delete
                             </DropdownMenuItem>
-                         </DropdownMenuContent>
-                       </DropdownMenu>
+                          )}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                  )}
                     </div>
-                      );
-                    })()}
                   </TableCell>
                 </TableRow>
               );
@@ -837,37 +761,18 @@ const DocumentsTable: React.FC<DocumentsTableProps> = ({
       </div>
 
       {/* Dialogs for document verification details */}
-      <AadharDetailsDialog
-        open={dialogOpen}
-        onOpenChange={setDialogOpen}
-        aadharDetails={selectedDocumentDetails}
-        readOnly
+
+      <GovernmentVerificationPopup
+        open={govPopupOpen}
+        onOpenChange={(open) => {
+          setGovPopupOpen(open);
+          if (!open) setSelectedGovData(null);
+        }}
+        documentType={selectedGovType}
+        data={selectedGovData}
       />
       
-      <PanDetailsDialog
-        open={panDialogOpen}
-        onOpenChange={setPanDialogOpen}
-        panDetails={selectedPanDetails}
-        documentId={selectedDocumentId}
-        readOnly
-      />
-      
-      <VoterIdDetailsDialog
-        open={voterIdDialogOpen}
-        onOpenChange={setVoterIdDialogOpen}
-        voterIdDetails={selectedVoterIdDetails}
-        documentId={selectedDocumentId}
-        readOnly
-      />
-      
-      <DrivingLicenseDetailsDialog
-        open={drivingLicenseDialogOpen}
-        onOpenChange={setDrivingLicenseDialogOpen}
-        licenseDetails={selectedDrivingLicenseDetails}
-        documentId={selectedDocumentId}
-        readOnly
-      />
-      
+
       <BankStatementDetailsDialog
         open={bankStatementDialogOpen}
         onOpenChange={setBankStatementDialogOpen}
@@ -885,7 +790,7 @@ const DocumentsTable: React.FC<DocumentsTableProps> = ({
       />
 
       {/* Delete Confirmation Dialog */}
-      <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
+      <AlertDialog open={deleteDialogOpen && !isReadOnly} onOpenChange={setDeleteDialogOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete Document</AlertDialogTitle>
@@ -930,6 +835,7 @@ const DocumentsTable: React.FC<DocumentsTableProps> = ({
           verificationType={selectedVerificationType}
           onRefresh={handleFilesDialogRefresh}
           onCloseWithFilesCount={(count) => handleFilesDialogClosed(selectedDocumentId, count)}
+          isReadOnly={isReadOnly}
         />
       )}
     </>

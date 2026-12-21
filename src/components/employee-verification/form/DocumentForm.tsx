@@ -1,9 +1,9 @@
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Textarea } from '@/components/ui/textarea';
+import { TextareaWithVoice } from '@/components/ui/textarea-with-voice';
 import { Card, CardContent } from '@/components/ui/card';
 import { CalendarIcon, Upload, Loader2 } from 'lucide-react';
 import { Calendar } from '@/components/ui/calendar';
@@ -24,15 +24,33 @@ import DocumentNumberInput from './DocumentNumberInput';
 import DocumentDisplay from './DocumentDisplay';
 import CustomDocumentUploader from './CustomDocumentUploader';
 import PoliceVerificationUploader from './PoliceVerificationUploader';
+import ReusableFileUploader from '@/components/common/ReusableFileUploader';
 import { FileItem } from '@/types/fileTypes';
 import { enqueueEmployeeDocumentUpload } from '@/services/employee/employeeDocumentUploadService';
+import GeneralVerificationUploader from './GeneralVerificationUploader';
+import DrugVerifactionUploader from './DrugVerifactionUploader';
+import EmployeeDobField, { getEmployeeDobValidationError, getEmployeeDobMinDate, getEmployeeDobMaxDate } from './EmployeeDobField';
+
+interface DocumentFormValues {
+  documentNumber?: string;
+  documentImage?: string;
+  dateOfBirth?: string;
+  accountNumber?: string;
+  ifscCode?: string;
+  otherType?: string;
+}
+// Document types the fetch-employee-document-prefill edge function knows how
+// to prefill (Aadhaar/PAN/Passport uploaded at employee creation time).
+// #974: Aadhaar, PAN and Passport are number-only now (no file), so file prefill is disabled.
+// const PREFILLABLE_DOCUMENT_TYPES = new Set(['aadhar', 'pan', 'passport']);
+const PREFILLABLE_DOCUMENT_TYPES = new Set<string>([]);
 
 interface DocumentFormProps {
   employeeId: string;
   selectedTypeId: string;
-  files: any[];
+  files: FileItem[];
   isSubmitting: boolean;
-  onSubmit: (values: any) => void;
+  onSubmit: (values: DocumentFormValues) => void;
   onCancel: () => void;
   onFileUploaded: (base64: string) => void;
 }
@@ -49,6 +67,7 @@ const DocumentForm: React.FC<DocumentFormProps> = ({
   const [documentNumber, setDocumentNumber] = useState('');
   const [documentImage, setDocumentImage] = useState('');
   const [dateOfBirth, setDateOfBirth] = useState<Date>();
+  const [dateOfBirthError, setDateOfBirthError] = useState('');
   const [accountNumber, setAccountNumber] = useState('');
   const [ifscCode, setIfscCode] = useState('');
   const [otherType, setOtherType] = useState('');
@@ -63,7 +82,13 @@ const DocumentForm: React.FC<DocumentFormProps> = ({
   // Custom document fields
   const [customDocumentName, setCustomDocumentName] = useState('');
   const [customDocumentFiles, setCustomDocumentFiles] = useState<FileItem[]>([]);
-  
+
+  // File already uploaded for this document type during employee creation
+  // (Aadhaar/PAN/Passport), offered here so the admin doesn't have to
+  // re-pick it - just confirm/add the document number and submit.
+  const [prefilledFiles, setPrefilledFiles] = useState<FileItem[]>([]);
+  const [isPrefillingFile, setIsPrefillingFile] = useState(false);
+
   const { toast } = useToast();
   const { user } = useAuth();
   const { state } = useEmployeeStore();
@@ -84,6 +109,9 @@ const DocumentForm: React.FC<DocumentFormProps> = ({
   const isBankAccount = documentType?.name === 'bank_account';
   const isManualType = documentType?.name === 'manual';
   const isOtherDocuments = documentType?.name === 'other_documents';
+  // #974: Aadhaar, PAN, Passport and Voter ID are captured as number only (no file upload).
+  // Driving Licence still needs a file.
+  const isNumberOnlyGovId = ['aadhar', 'pan', 'passport', 'voter_id'].includes(documentType?.name || '');
 
   // Check if document already exists
   const existingDocuments = getEmployeeDocuments(employeeId);
@@ -105,12 +133,77 @@ const DocumentForm: React.FC<DocumentFormProps> = ({
       setAccountNumber('');
       setIfscCode('');
       setDateOfBirth(undefined);
+      setDateOfBirthError('');
       setOtherType('');
       setCustomDocumentName('');
       setCustomDocumentFiles([]);
       setManualVerificationFiles([]);
+      setGenericFiles([]);
+      setDocumentImage('');
     }
   }, [selectedTypeId, employeeId, hasExistingDocument]);
+
+  // Offer the Aadhaar/PAN/Passport file already uploaded during employee
+  // creation instead of requiring the admin to pick it again. Only applies
+  // when there's no employee_documents record for this type yet. The lookup,
+  // storage download and base64 encoding all happen server-side in the
+  // fetch-employee-document-prefill edge function.
+  useEffect(() => {
+    setPrefilledFiles([]);
+
+    const typeName = documentType?.name || '';
+    if (!selectedTypeId || !employeeId || hasExistingDocument || !PREFILLABLE_DOCUMENT_TYPES.has(typeName)) {
+      return;
+    }
+
+    let cancelled = false;
+    const clientId = employeeData?.clientId || state.clientId;
+
+    const loadPrefilledFile = async () => {
+      setIsPrefillingFile(true);
+      try {
+        const { data, error } = await supabase.functions.invoke('fetch-employee-document-prefill', {
+          body: { employeeId, clientId, documentType: typeName },
+        });
+
+        if (error || !data?.success || !data?.found || cancelled) return;
+
+        setPrefilledFiles([
+          {
+            id: `prefilled-${typeName}-${Date.now()}`,
+            name: data.file.fileName || 'document',
+            size: Math.ceil((data.file.base64.length * 3) / 4),
+            type: data.file.contentType,
+            base64: `data:${data.file.contentType};base64,${data.file.base64}`,
+          },
+        ]);
+      } catch (error) {
+        console.error('Error prefilling existing compliance document:', error);
+      } finally {
+        if (!cancelled) setIsPrefillingFile(false);
+      }
+    };
+
+    loadPrefilledFile();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedTypeId, employeeId, hasExistingDocument, documentType?.name, employeeData?.clientId, state.clientId]);
+
+  // Memoize the file change handler to prevent infinite loops
+  const handleFilesChange = useCallback((files: FileItem[]) => {
+    setGenericFiles(files);
+    // Update documentImage when files change
+    if (files.length > 0 && files[0].base64) {
+      setDocumentImage(files[0].base64);
+      onFileUploaded(files[0].base64);
+    } else {
+      // Clear documentImage when file is removed
+      setDocumentImage('');
+      onFileUploaded('');
+    }
+  }, [onFileUploaded]);
 
   // Generic handler for manual document verification file upload with queue
   // Works for all verification types: bank_statement_analysis, police_verification, court_case_check, digital_credibility_check, social_persona_check, drug_check
@@ -147,7 +240,7 @@ const DocumentForm: React.FC<DocumentFormProps> = ({
         'police_verification': 'processPoliceVerification',
         'court_case_check': 'processCourtCaseCheck',
         'digital_credibility_check': 'processDigitalCredibilityCheck',
-        'social_persona_check': 'processSocialPersonaCheck',
+        'social_personal_check': 'processSocialPersonaCheck',
         'drug_check': 'processDrugCheck',
       };
 
@@ -186,7 +279,7 @@ const DocumentForm: React.FC<DocumentFormProps> = ({
         'police_verification': 'police',
         'court_case_check': 'court_case',
         'digital_credibility_check': 'digital_credibility',
-        'social_persona_check': 'social_persona',
+        'social_personal_check': 'social_personal',
         'drug_check': 'drug',
       };
       const folderName = verificationTypeMap[verificationType] || verificationType;
@@ -225,16 +318,12 @@ const DocumentForm: React.FC<DocumentFormProps> = ({
                 variant: 'destructive',
               });
             }, 0);
-            // Best-effort rollback: delete the created document immediately
+            // Best-effort rollback: delete the created document via edge function
             try {
               if (createdDocumentId) {
-                const { error: rollbackErr } = await supabase
-                  .from('employee_documents')
-                  .delete()
-                  .eq('id', createdDocumentId);
-                if (rollbackErr) {
-                  console.error('Immediate rollback failed (createSignedUploadUrl error)', rollbackErr);
-                }
+                await supabase.functions.invoke('employee-documents', {
+                  body: { action: 'purgeDocument', employeeId, documentId: createdDocumentId },
+                });
               }
             } catch (rbErr) {
               console.error('Immediate rollback exception', rbErr);
@@ -255,9 +344,9 @@ const DocumentForm: React.FC<DocumentFormProps> = ({
             contentType: fileItem.type || 'application/octet-stream',
             size: fileItem.size,
           };
-        } catch (err: any) {
+        } catch (err) {
           // Show per-file error toast with specific reason if available
-          const errorMsg = err?.message || 'Unknown storage error';
+          const errorMsg = err instanceof Error ? err.message : 'Unknown storage error';
           setTimeout(() => {
             toast({
               title: 'Upload failed',
@@ -271,9 +360,10 @@ const DocumentForm: React.FC<DocumentFormProps> = ({
       });
 
       const uploadedFiles = await Promise.allSettled(uploadPromises);
+      type UploadedFile = { objectPath: string; fileName: string; contentType: string; size: number };
       const successfulFiles = uploadedFiles
         .filter((r) => r.status === 'fulfilled')
-        .map((r) => (r as PromiseFulfilledResult<any>).value);
+        .map((r) => (r as PromiseFulfilledResult<UploadedFile>).value);
 
       console.log(uploadedFiles,"uploadedFiles");
       
@@ -308,7 +398,7 @@ const DocumentForm: React.FC<DocumentFormProps> = ({
         'police_verification': 'Police Verification Initiated',
         'court_case_check': 'Court Case Check Initiated',
         'digital_credibility_check': 'Digital Credibility Check Initiated',
-        'social_persona_check': 'Social Persona Check Initiated',
+        'social_personal_check': 'Social Personal Check Initiated',
         'drug_check': 'Drug Check Initiated',
       };
 
@@ -336,26 +426,21 @@ const DocumentForm: React.FC<DocumentFormProps> = ({
       if (onCancel) {
         onCancel();
       }
-    } catch (error: any) {
+    } catch (error) {
       console.error(`Error uploading ${verificationType} files:`, error);
-      // Best-effort rollback: delete the document record if it was created
+      // Best-effort rollback: delete the document record via edge function
       try {
-        const toDeleteId = createdDocumentId || undefined;
-        if (toDeleteId) {
-          const { error: rollbackErr } = await supabase
-            .from('employee_documents')
-            .delete()
-            .eq('id', toDeleteId);
-          if (rollbackErr) {
-            console.error('Rollback failed: could not delete document record', rollbackErr);
-          }
+        if (createdDocumentId) {
+          await supabase.functions.invoke('employee-documents', {
+            body: { action: 'purgeDocument', employeeId, documentId: createdDocumentId },
+          });
         }
       } catch (rbErr) {
         console.error('Rollback exception', rbErr);
       }
       toast({
         title: 'Error',
-        description: error?.message || 'Failed to upload files. Please try again.',
+        description: error instanceof Error ? error.message : 'Failed to upload files. Please try again.',
         variant: 'destructive',
       });
       setUploading(false);
@@ -393,8 +478,8 @@ const DocumentForm: React.FC<DocumentFormProps> = ({
     });
   };
 
-  // Handle direct edge function calls for Court Case Check, Digital Credibility and Social Persona
-  const handleDirectSubmission = async (verificationType: 'court_case_check' | 'digital_credibility_check' | 'social_persona_check' | 'drug_check') => {
+  // Handle direct edge function calls for Court Case Check, Digital Credibility and Social Personal
+  const handleDirectSubmission = async (verificationType: 'court_case_check' | 'digital_credibility_check' | 'social_personal_check' | 'drug_check') => {
     const clientId = employeeData?.clientId || state.clientId;
     if (!clientId) {
       toast({
@@ -414,7 +499,7 @@ const DocumentForm: React.FC<DocumentFormProps> = ({
         ? 'processCourtCaseCheck'
         : verificationType === 'digital_credibility_check'
         ? 'processDigitalCredibilityCheck'
-        : verificationType === 'social_persona_check'
+        : verificationType === 'social_personal_check'
         ? 'processSocialPersonaCheck'
         : 'processDrugCheck';
       
@@ -440,7 +525,7 @@ const DocumentForm: React.FC<DocumentFormProps> = ({
           court_case_check: 'Court Case Check Initiated',
           police_verification: 'Police Verification Initiated',
           digital_credibility_check: 'Digital Credibility Check Initiated',
-          social_persona_check: 'Social Persona Check Initiated',
+          social_personal_check: 'Social Personal Check Initiated',
           drug_check: 'Drug Check Initiated',
         };
         toast({
@@ -467,7 +552,7 @@ const DocumentForm: React.FC<DocumentFormProps> = ({
         court_case_check: 'court case check',
         police_verification: 'police verification',
         digital_credibility_check: 'digital credibility check',
-        social_persona_check: 'social persona check',
+        social_personal_check: 'social personal check',
         drug_check: 'drug check',
       };
       toast({
@@ -551,7 +636,15 @@ const DocumentForm: React.FC<DocumentFormProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    
+
+    if ((isDrivingLicense || isPassport) && dateOfBirth) {
+      const dobError = getEmployeeDobValidationError(dateOfBirth);
+      if (dobError) {
+        setDateOfBirthError(dobError);
+        return;
+      }
+    }
+
     const values = {
       documentNumber,
       documentImage,
@@ -590,13 +683,13 @@ const DocumentForm: React.FC<DocumentFormProps> = ({
             <option value="court_case_check">Court Case Check</option>
             <option value="police_verification">Police Verification</option>
             <option value="digital_credibility_check">Digital Credibility Check</option>
-            <option value="social_persona_check">Social Persona Check</option>
+            <option value="social_personal_check">Social Personal Check</option>
             <option value="drug_check">Drug Check</option>
           </select>
         </div>
 
-        {otherType === 'bank_statement_analysis' && (
-          <PoliceVerificationUploader
+        {otherType === 'bank_statement_analysis'  && (
+          <GeneralVerificationUploader
             files={manualVerificationFiles}
             setFiles={setManualVerificationFiles}
             onUpload={(files) => handleManualVerificationUpload(files, 'bank_statement_analysis')}
@@ -606,7 +699,7 @@ const DocumentForm: React.FC<DocumentFormProps> = ({
         )}
 
         {otherType === 'court_case_check' && (
-          <PoliceVerificationUploader
+          <GeneralVerificationUploader
             files={manualVerificationFiles}
             setFiles={setManualVerificationFiles}
             onUpload={(files) => handleManualVerificationUpload(files, 'court_case_check')}
@@ -615,7 +708,7 @@ const DocumentForm: React.FC<DocumentFormProps> = ({
           />
         )}
 
-        {otherType === 'police_verification' && (
+        {otherType === 'police_verification'  && (
           <PoliceVerificationUploader
             files={policeVerificationFiles}
             setFiles={setPoliceVerificationFiles}
@@ -625,8 +718,8 @@ const DocumentForm: React.FC<DocumentFormProps> = ({
           />
         )}
 
-        {otherType === 'digital_credibility_check' && (
-          <PoliceVerificationUploader
+        {otherType === 'digital_credibility_check'  && (
+          <GeneralVerificationUploader
             files={manualVerificationFiles}
             setFiles={setManualVerificationFiles}
             onUpload={(files) => handleManualVerificationUpload(files, 'digital_credibility_check')}
@@ -635,18 +728,18 @@ const DocumentForm: React.FC<DocumentFormProps> = ({
           />
         )}
 
-        {otherType === 'social_persona_check' && (
-          <PoliceVerificationUploader
+        {otherType === 'social_personal_check' && (
+          <GeneralVerificationUploader
             files={manualVerificationFiles}
             setFiles={setManualVerificationFiles}
-            onUpload={(files) => handleManualVerificationUpload(files, 'social_persona_check')}
+            onUpload={(files) => handleManualVerificationUpload(files, 'social_personal_check')}
             isUploading={isProcessing}
             onCancel={onCancel}
           />
         )}
 
         {otherType === 'drug_check' && (
-          <PoliceVerificationUploader
+          <DrugVerifactionUploader
             files={manualVerificationFiles}
             setFiles={setManualVerificationFiles}
             onUpload={(files) => handleManualVerificationUpload(files, 'drug_check')}
@@ -659,7 +752,7 @@ const DocumentForm: React.FC<DocumentFormProps> = ({
   };
 
   // Don't show the submit button for manual verification types - they all use uploader components with built-in submit buttons
-  const shouldShowSubmitButton = !isManualType || (otherType !== 'bank_statement_analysis' && otherType !== 'court_case_check' && otherType !== 'police_verification' && otherType !== 'drug_check' && otherType !== 'digital_credibility_check' && otherType !== 'social_persona_check');
+  const shouldShowSubmitButton = !isManualType || (otherType !== 'bank_statement_analysis' && otherType !== 'court_case_check' && otherType !== 'police_verification' && otherType !== 'drug_check' && otherType !== 'digital_credibility_check' && otherType !== 'social_personal_check');
   const shouldShowForm = !isOtherDocuments; // Hide the default form for custom documents
 
   // If document already exists, show display mode instead of form
@@ -737,20 +830,25 @@ const DocumentForm: React.FC<DocumentFormProps> = ({
 
       {/* Date of Birth for Driving License/Passport */}
       {(isDrivingLicense || isPassport) && (
-        <div>
-          <Label className="text-sm font-medium">
-            Date of Birth <span className="text-red-500">*</span>
-          </Label>
-          <div className="mt-1">
-            <DatePickerWithYearMonth
-              date={dateOfBirth}
-              onChange={setDateOfBirth}
-              placeholderText="Select date of birth"
-              minYear={1900}
-              maxYear={new Date().getFullYear()}
-            />
-          </div>
-        </div>
+        <EmployeeDobField
+          label="Date of Birth"
+          required
+          value={dateOfBirth ? format(dateOfBirth, 'yyyy-MM-dd') : ''}
+          min={getEmployeeDobMinDate()}
+          max={getEmployeeDobMaxDate()}
+          error={dateOfBirthError}
+          onChange={(value) => {
+            if (!value) {
+              setDateOfBirth(undefined);
+              setDateOfBirthError('');
+              return;
+            }
+
+            const selectedDate = new Date(value);
+            setDateOfBirth(selectedDate);
+            setDateOfBirthError(getEmployeeDobValidationError(selectedDate));
+          }}
+        />
       )}
 
       {/* Bank Account Details */}
@@ -776,25 +874,37 @@ const DocumentForm: React.FC<DocumentFormProps> = ({
       {/* Manual Type Options */}
       {renderManualTypeOptions()}
 
-      {/* Document File Upload (allow images and PDF) */}
-      {!isBankAccount && !isManualType && !isOtherDocuments && (
+      {/* Document File Upload (allow images and PDF) - Using ReusableFileUploader for first 5 document types */}
+      {/* #974: upload disabled for number-only gov IDs (Aadhaar, PAN, Passport, Voter ID) */}
+      {!isBankAccount && !isManualType && !isOtherDocuments && !isNumberOnlyGovId && (
         <div>
           <Label className="text-sm font-medium">
             Document Image / PDF <span className="text-red-500">*</span>
           </Label>
+          {isPrefillingFile && (
+            <p className="text-xs text-gray-500 mt-1 flex items-center">
+              <Loader2 className="h-3 w-3 mr-1 animate-spin" />
+              Checking for a file already uploaded for this employee...
+            </p>
+          )}
+          {!isPrefillingFile && prefilledFiles.length > 0 && (
+            <p className="text-xs text-primary mt-1">
+              Using the file already uploaded for this employee. Remove it to upload a different one.
+            </p>
+          )}
           <div className="mt-1">
-            <DocumentFileUploader
-              files={genericFiles}
-              setFiles={setGenericFiles}
-              onFileUploaded={(base64) => {
-                if (base64) {
-                  setDocumentImage(base64);
-                  onFileUploaded(base64);
-                }
-              }}
-              acceptedFileTypes="image/*,.pdf"
-              documentType={documentType?.name || ''}
-              maxFileSize={5}
+            <ReusableFileUploader
+              key={`file-uploader-${selectedTypeId}`}
+              onFilesChange={handleFilesChange}
+              initialFiles={prefilledFiles}
+              maxFiles={1}
+              maxSize={10}
+              maxTotalSize={10}
+              allowedTypes={['application/pdf', 'image/jpeg', 'image/jpg', 'image/png']}
+              accept=".pdf,image/*"
+              showFileList={true}
+              className="w-full"
+              disabled={isSubmitting || isProcessing}
             />
           </div>
         </div>
@@ -814,7 +924,7 @@ const DocumentForm: React.FC<DocumentFormProps> = ({
           </Button>
           <Button
             type="submit"
-            disabled={isSubmitting || isProcessing}
+            disabled={isSubmitting || isProcessing || (!isBankAccount && !isNumberOnlyGovId && genericFiles.length === 0) || (isNumberOnlyGovId && !documentNumber) || !!dateOfBirthError}
             className="flex-1"
           >
             {isSubmitting ? (

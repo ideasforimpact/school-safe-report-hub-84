@@ -1,141 +1,134 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '@/contexts/auth/AuthContext';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
+import { FileItem } from '@/types/fileTypes';
+import type { QuestionResponse } from '@/types/assessment';
+
+const fetchInflight = new Map<string, Promise<void>>();
+import { calculateAssessmentScore } from '@/utils/assessmentScoring';
 
 interface Answer {
   questionId: string;
-  answer: boolean | undefined;
+  answer: string | undefined;
   comment?: string;
-  attachments?: any[];
+  attachments?: FileItem[];
 }
 
 interface Question {
   id: string;
   text: string;
+  correctAnswer?: string;
   required?: boolean;
   allowComments?: boolean;
   allowAttachments?: boolean;
 }
 
+interface AssessmentData {
+  id: string | number;
+  name: string;
+  status: string;
+  created_by: string;
+  assigned_to: string;
+  target_completion_date?: string;
+  answers?: unknown;
+  template?: {
+    title?: string;
+    name?: string;
+    questions?: unknown;
+    [key: string]: unknown;
+  };
+}
+
 export const useAssessmentAnswerData = (assessmentId?: string) => {
   const { user, employeeData } = useAuth();
   const navigate = useNavigate();
-  
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [assessment, setAssessment] = useState(null);
-  const [template, setTemplate] = useState(null);
+  const [assessment, setAssessment] = useState<AssessmentData | null>(null);
+  const [template, setTemplate] = useState<AssessmentData['template'] | null>(null);
   const [answers, setAnswers] = useState<Answer[]>([]);
+  const [generalComment, setGeneralComment] = useState('');
+  const [generalAttachments, setGeneralAttachments] = useState<FileItem[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [saving, setSaving] = useState(false);
-  
+
   const clientId = employeeData?.clientId || user?.clientId;
+  const lastFetchKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    const fetchAssessmentData = async () => {
-      if (!assessmentId || !clientId) {
-        setError('Assessment ID or client context is missing');
-        setLoading(false);
-        return;
-      }
+    if (!assessmentId || !clientId) {
+      setError('Assessment ID or client context is missing');
+      setLoading(false);
+      return;
+    }
 
+    const fetchKey = `${assessmentId}:${clientId}`;
+
+    // Skip if already fetched or a fetch is already in-flight for this key
+    if (lastFetchKeyRef.current === fetchKey) return;
+    if (fetchInflight.has(fetchKey)) return;
+
+    lastFetchKeyRef.current = fetchKey;
+
+    const fetchAssessmentData = async () => {
       try {
         setLoading(true);
-        
-        console.log('Fetching assessment with ID:', assessmentId, 'and clientId:', clientId);
-        
-        // First, try to fetch assessment by assessment_id (integer)
+
         const assessmentIdNum = parseInt(assessmentId);
-        if (isNaN(assessmentIdNum)) {
-          throw new Error('Invalid assessment ID format');
-        }
+        if (isNaN(assessmentIdNum)) throw new Error('Invalid assessment ID format');
 
-        const { data: assessmentData, error: assessmentError } = await supabase
-          .from('assessments')
-          .select('*')
-          .eq('assessment_id', assessmentIdNum)
-          .eq('client_id', clientId)
-          .maybeSingle();
+        const { data: responseData, error: fnError } = await supabase
+        .functions.invoke('list-assessments', {
+          body: { assessment_id: assessmentIdNum, 
+          client_id: clientId },
+          headers: { path: 'get' },
+        });
 
-        if (assessmentError) {
-          console.error('Assessment fetch error:', assessmentError);
-          throw new Error('Failed to fetch assessment data');
-        }
+        if (fnError) throw new Error('Failed to fetch assessment data');
 
-        if (!assessmentData) {
-          console.log(`Assessment with ID ${assessmentId} not found for client ${clientId}`);
-          throw new Error('Assessment not found or access denied');
-        }
+        const assessmentData = responseData?.assessment;
+        if (!assessmentData) throw new Error('Assessment not found or access denied');
 
-        console.log('Fetched assessment data:', assessmentData);
         setAssessment(assessmentData);
 
-        // Fetch template using the template_id from the assessment
-        if (assessmentData.template_id) {
-          console.log('Fetching template with ID:', assessmentData.template_id);
-          
-          const { data: templateData, error: templateError } = await supabase
-            .from('assessment_templates')
-            .select('*')
-            .eq('id', assessmentData.template_id)
-            .maybeSingle();
-
-          if (templateError) {
-            console.error('Template fetch error:', templateError);
-            throw new Error(`Failed to fetch assessment template: ${templateError.message}`);
-          }
-
-          if (!templateData) {
-            console.log(`Template with ID ${assessmentData.template_id} not found`);
-            // Try to fetch without client_id filter as a fallback
-            const { data: fallbackTemplateData, error: fallbackError } = await supabase
-              .from('assessment_templates')
-              .select('*')
-              .eq('id', assessmentData.template_id)
-              .maybeSingle();
-              
-            if (fallbackError || !fallbackTemplateData) {
-              throw new Error('Assessment template not found');
-            }
-            
-            console.log('Found template using fallback method:', fallbackTemplateData);
-            setTemplate(fallbackTemplateData);
-          } else {
-            console.log('Fetched template data:', templateData);
-            setTemplate(templateData);
-          }
-          
-          // Parse questions from JSONB and initialize answers array
-          const currentTemplate = templateData || null;
+        if (assessmentData.template) {
+          const currentTemplate = assessmentData.template;
           if (currentTemplate) {
-            const questions = Array.isArray(currentTemplate.questions) 
+            const rawQuestions = Array.isArray(currentTemplate.questions) 
               ? (currentTemplate.questions as unknown as Question[])
               : [];
               
-            console.log('Parsed questions:', questions);
-            
-            // Load existing answers if they exist
-            let existingAnswers: any[] = [];
-            
+            const questions = rawQuestions.map((question: Question, index: number) => {
+              if (!question.id) {
+                return { ...question, id: `question_${index}_${Date.now()}` };
+              }
+              return question;
+            });
+
+            setTemplate({ ...currentTemplate, questions });
+
+            let existingAnswers: Record<string, unknown>[] = [];
             if (assessmentData.answers) {
               if (Array.isArray(assessmentData.answers)) {
-                existingAnswers = assessmentData.answers;
+                existingAnswers = assessmentData.answers as Record<string, unknown>[];
               } else if (typeof assessmentData.answers === 'object') {
-                existingAnswers = Object.values(assessmentData.answers);
+                existingAnswers = Object.values(assessmentData.answers) as Record<string, unknown>[];
               }
             }
-            
-            console.log('Existing answers from database:', existingAnswers);
-            
-            const initialAnswers = questions.map((question: Question) => {
-              const existingAnswer = existingAnswers.find((ans: any) => 
+
+            const initialAnswers = questions.map((question: Question, index: number) => {
+              let existingAnswer = existingAnswers.find((ans) =>
                 ans && typeof ans === 'object' && ans.questionId === question.id
               );
-              
-              console.log(`Question ${question.id} existing answer:`, existingAnswer);
-              
+              if (!existingAnswer && existingAnswers[index]) {
+                const answerByIndex = existingAnswers[index];
+                if (answerByIndex && typeof answerByIndex === 'object') {
+                  existingAnswer = answerByIndex;
+                }
+              }
               return {
                 questionId: question.id,
                 answer: existingAnswer?.answer !== undefined ? existingAnswer.answer : undefined,
@@ -143,9 +136,14 @@ export const useAssessmentAnswerData = (assessmentId?: string) => {
                 attachments: existingAnswer?.attachments || []
               };
             });
-            
-            console.log('Initialized answers with existing data:', initialAnswers);
+
             setAnswers(initialAnswers);
+
+            // Restore the general (assessment-level) comment and attachment, if previously saved
+            setGeneralComment(assessmentData.submit_comment || '');
+            setGeneralAttachments(
+              Array.isArray(assessmentData.submit_attachment) ? assessmentData.submit_attachment : []
+            );
           }
         } else {
           throw new Error('Assessment has no associated template');
@@ -159,14 +157,20 @@ export const useAssessmentAnswerData = (assessmentId?: string) => {
       }
     };
 
-    fetchAssessmentData();
+    const p = fetchAssessmentData().finally(() => fetchInflight.delete(fetchKey));
+    fetchInflight.set(fetchKey, p);
   }, [assessmentId, clientId]);
 
-  const handleAnswerChange = (questionId: string, field: string, value: any) => {
-    console.log(`Updating answer for question ${questionId}, field ${field}:`, value);
-    setAnswers(prev => 
-      prev.map(answer => 
-        answer.questionId === questionId 
+  const handleAnswerChange = (questionId: string, field: string, value: boolean | string | FileItem[]) => {
+    // CRITICAL: Validate questionId is not undefined or empty
+    if (!questionId || questionId === 'undefined') {
+      console.error(`[useAssessmentAnswerData] ERROR: Attempted to update answer with invalid questionId:`, questionId);
+      return;
+    }
+    
+    setAnswers(prev =>
+      prev.map(answer =>
+        answer.questionId && answer.questionId === questionId
           ? { ...answer, [field]: value }
           : answer
       )
@@ -186,8 +190,79 @@ export const useAssessmentAnswerData = (assessmentId?: string) => {
     return Math.round((answeredQuestions / questions.length) * 100);
   };
 
+  // Shared between handleSaveAsDraft and handleSubmit — uploads every
+  // question's pending attachments plus the general (assessment-level)
+  // attachment in a single edge-function call (one AttachmentGroup per
+  // question-with-attachments, plus one for the general attachment),
+  // instead of one call per question. logPrefix just distinguishes draft
+  // vs submit in the console.
+  const uploadAnswersAndGeneralAttachment = async (logPrefix: string) => {
+    const { questionFileService } = await import('@/services/assessment/questionFileService');
+    const templateName = template?.title || template?.name || 'assessment';
+
+    const groups = [
+      ...answers
+        .filter(a => a.attachments && a.attachments.length > 0)
+        .map(a => ({
+          key: `question:${a.questionId}`,
+          bucket: 'assessment-question-files',
+          attachments: a.attachments!,
+          templateName,
+          questionId: a.questionId
+        })),
+      ...(generalAttachments.length > 0 ? [{
+        key: 'general',
+        bucket: 'assessment-submission-attachments',
+        attachments: generalAttachments,
+        assessmentId: assessment.assessment_id ?? assessmentId
+      }] : [])
+    ];
+
+    console.log(`${logPrefix} Uploading attachments in a single batched call:`, groups.map(g => g.key));
+    const results = groups.length > 0 ? await questionFileService.uploadAttachmentGroups(groups) : [];
+    const resultsByKey = new Map(results.map(r => [r.key, r]));
+
+    const failedKeys: string[] = [];
+    const answersWithUploadedAttachments = answers.map(answer => {
+      if (!answer.attachments || answer.attachments.length === 0) {
+        return {
+          questionId: answer.questionId,
+          answer: answer.answer,
+          comment: answer.comment || '',
+          attachments: []
+        };
+      }
+
+      const result = resultsByKey.get(`question:${answer.questionId}`);
+      if (result?.error) {
+        console.error(`${logPrefix} Error uploading attachments for question ${answer.questionId}:`, result.error);
+        failedKeys.push(`question ${answer.questionId}: ${result.error}`);
+      }
+
+      return {
+        questionId: answer.questionId,
+        answer: answer.answer,
+        comment: answer.comment || '',
+        attachments: result?.attachments || []
+      };
+    });
+
+    const generalResult = resultsByKey.get('general');
+    if (generalResult?.error) {
+      console.error(`${logPrefix} Error uploading general attachment:`, generalResult.error);
+      failedKeys.push(`general attachment: ${generalResult.error}`);
+    }
+
+    if (failedKeys.length > 0) {
+      toast.error('Failed to upload attachments. Please try again.');
+      throw new Error(failedKeys.join('; '));
+    }
+
+    return { answersWithUploadedAttachments, uploadedGeneralAttachments: generalResult?.attachments || [] };
+  };
+
   const handleSaveAsDraft = async () => {
-    if (!assessment || !template || !assessmentId) {
+    if (!assessment || !template || !assessmentId || !employeeData?.id || !clientId) {
       console.error('Missing required data for saving draft:', { assessment, template, assessmentId });
       toast.error('Missing required data. Please try again.');
       return;
@@ -196,34 +271,36 @@ export const useAssessmentAnswerData = (assessmentId?: string) => {
     setSaving(true);
     
     try {
-      const answersData = answers.map(answer => ({
-        questionId: answer.questionId,
-        answer: answer.answer,
-        comment: answer.comment || '',
-        attachments: answer.attachments || []
-      }));
-
-      console.log('Saving draft with answers:', answersData);
+      // Upload attachments for all answers before saving draft (same as submit)
+      const { answersWithUploadedAttachments, uploadedGeneralAttachments } =
+        await uploadAnswersAndGeneralAttachment('[Draft]');
 
       const currentStatus = assessment.status === 'New' ? 'Draft' : assessment.status;
-      
-      const { data, error: updateError } = await supabase
-        .from('assessments')
-        .update({ 
+
+      const { error: updateError } = await supabase.functions.invoke('save-assessment-draft/save-draft', {
+        body: {
+          assessment_id: parseInt(assessmentId),
+          client_id: clientId,
           status: currentStatus,
-          answers: answersData
-        })
-        .eq('assessment_id', parseInt(assessmentId))
-        .eq('client_id', clientId)
-        .select();
+          answers: answersWithUploadedAttachments,
+          submit_comment: generalComment.trim() || null,
+          submit_attachment: uploadedGeneralAttachments.length > 0 ? uploadedGeneralAttachments : null,
+        },
+      });
 
       if (updateError) {
         console.error('Draft save error:', updateError);
         throw new Error(`Failed to save draft: ${updateError.message}`);
       }
 
-      console.log('Draft saved successfully:', data);
-      setAssessment(prev => prev ? { ...prev, status: currentStatus, answers: answersData } : null);
+      setAssessment(prev => prev ? {
+        ...prev,
+        status: currentStatus,
+        answers: answersWithUploadedAttachments,
+        submit_comment: generalComment.trim() || null,
+        submit_attachment: uploadedGeneralAttachments
+      } : null);
+      setGeneralAttachments(uploadedGeneralAttachments);
       toast.success('Assessment saved as draft successfully!');
       navigate('/assessments');
       
@@ -237,7 +314,7 @@ export const useAssessmentAnswerData = (assessmentId?: string) => {
   };
 
   const handleSubmit = async () => {
-    if (!assessment || !template) return;
+    if (!assessment || !template || !employeeData?.id || !clientId) return;
     
     const questions = Array.isArray(template.questions) 
       ? (template.questions as unknown as Question[])
@@ -257,77 +334,55 @@ export const useAssessmentAnswerData = (assessmentId?: string) => {
       return;
     }
 
+    if (!generalComment.trim()) {
+      toast.error('Please add a general comment before submitting');
+      return;
+    }
+
+    if (generalAttachments.length === 0) {
+      toast.error('Please add at least one general attachment before submitting');
+      return;
+    }
+
     setSubmitting(true);
     
     try {
+      // Upload attachments for all answers before submitting
+      const { answersWithUploadedAttachments, uploadedGeneralAttachments } =
+        await uploadAnswersAndGeneralAttachment('[Submit]');
+
       // Calculate score
-      const totalQuestions = questions.length;
-      const yesAnswers = answers.filter(a => a.answer === true).length;
-      const score = totalQuestions > 0 ? Math.round((yesAnswers / totalQuestions) * 100) : 0;
+      const score = calculateAssessmentScore(
+        questions,
+        answers as Pick<QuestionResponse, 'questionId' | 'answer'>[]
+      );
 
-      const answersData = answers.map(answer => ({
-        questionId: answer.questionId,
-        answer: answer.answer,
-        comment: answer.comment || '',
-        attachments: answer.attachments || []
-      }));
-
-      console.log('Submitting assessment with answers:', answersData);
-
-      const { error: updateError } = await supabase
-        .from('assessments')
-        .update({ 
-          status: 'Submitted',
-          score: score,
-          answers: answersData as any
-        })
-        .eq('assessment_id', parseInt(assessmentId!))
-        .eq('client_id', clientId);
+      const { error: updateError } = await supabase.functions.invoke('save-assessment-draft/submit-assessment', {
+        body: {
+          assessment_id: parseInt(assessmentId!),
+          client_id: clientId,
+          score,
+          answers: answersWithUploadedAttachments,
+          submit_comment: generalComment.trim(),
+          submit_attachment: uploadedGeneralAttachments,
+          performed_by: {
+            id: employeeData?.id || '',
+            first_name: employeeData?.firstName || '',
+            last_name: employeeData?.lastName || '',
+            email: employeeData?.email || '',
+          },
+          assessment_info: {
+            id: assessment.id,
+            name: assessment.name,
+            created_by: assessment.created_by,
+            assigned_to: assessment.assigned_to,
+          },
+        },
+      });
 
       if (updateError) {
         console.error('Submit error:', updateError);
         throw updateError;
-      }
-
-      // Send notification to assessment creator (not self if self-submitted)
-      try {
-        // Get assessment details with creator info
-        const { data: fullAssessment, error: assessmentError } = await supabase
-          .from('assessments')
-          .select('id, name, created_by, assigned_to, client_id')
-          .eq('assessment_id', parseInt(assessmentId!))
-          .single();
-
-        if (assessmentError) {
-          console.error('Error fetching assessment details:', assessmentError);
-        } else if (fullAssessment && fullAssessment.created_by !== employeeData?.id) {
-          // Get submitter details (current user)
-          const submitter = {
-            id: employeeData?.id || '',
-            first_name: employeeData?.firstName || '',
-            last_name: employeeData?.lastName || '',
-            email: employeeData?.email || ''
-          };
-
-          const { assessmentNotificationService } = await import('@/services/notification/assessmentNotificationService');
-          
-          const notificationResult = await assessmentNotificationService.queueAssessmentSubmittedNotification(
-            {
-              id: fullAssessment.id,
-              title: fullAssessment.name,
-              created_by: fullAssessment.created_by,
-              assigned_to: fullAssessment.assigned_to,
-              client_id: fullAssessment.client_id
-            },
-            submitter,
-            employeeData
-          );
-          
-          console.log('Assessment submission notification queued:', notificationResult);
-        }
-      } catch (notificationError) {
-        console.error('Error queueing assessment submission notification:', notificationError);
-        // Don't fail the submission if notification fails
       }
 
       toast.success('Assessment submitted successfully!', {
@@ -349,6 +404,10 @@ export const useAssessmentAnswerData = (assessmentId?: string) => {
     assessment,
     template,
     answers,
+    generalComment,
+    setGeneralComment,
+    generalAttachments,
+    setGeneralAttachments,
     loading,
     error,
     submitting,

@@ -3,6 +3,36 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { cn } from '@/lib/utils';
 
+const DRIVING_LICENSE_PATTERNS: RegExp[] = [
+  // Pattern 1: modern — State RTO [Series] Year Serial (separators: space or dash)
+  // e.g. TN3820230008943  TN38A20230008943  TN-38-2023-0008943  TN38 A 2023 0008943
+  /^[A-Z]{2}[- ]?[0-9]{2}[- ]?[A-Z]?[- ]?[0-9]{2,4}[- ]?[0-9]{4,7}$/i,
+
+  // Pattern 2: old slash — State/RTO/Serial/Year
+  // e.g. TN/07/12345/1999
+  /^[A-Z]{2}\/[0-9]{2,3}\/[0-9]{4,7}\/[0-9]{2,4}$/i,
+
+  // Pattern 3: old slash with prefix — Prefix/State/RTO/Serial/Year
+  // e.g. F/TN/040/12345/2004
+  /^[A-Z]\/[A-Z]{2}\/[0-9]{2,3}\/[0-9]{4,7}\/[0-9]{2,4}$/i,
+
+  // Pattern 4: old dash-slash — State-Serial/Year  (no explicit RTO group)
+  // e.g. TN-12345/1998
+  /^[A-Z]{2}-[0-9]{4,7}\/[0-9]{2,4}$/i,
+
+  // Pattern 5: State-RTO/Year/Serial
+  // e.g. TN-01/1998/0009875
+  /^[A-Z]{2}-[0-9]{2,3}\/[0-9]{2,4}\/[0-9]{4,7}$/i,
+
+  // Pattern 6: State/RTO/Year/Serial  (year before serial, all slashes)
+  // e.g. WB/01/98/12345
+  /^[A-Z]{2}\/[0-9]{2,3}\/[0-9]{2,4}\/[0-9]{4,7}$/i,
+
+  // Pattern 7: RTO/Serial/Year  (very old paper booklet — no state code)
+  // e.g. 14/9876/1999
+  /^[0-9]{2}\/[0-9]{4,7}\/[0-9]{2,4}$/,
+];
+
 interface DocumentNumberInputProps {
   documentType: string;
   value: string;
@@ -73,29 +103,34 @@ const DocumentNumberInput: React.FC<DocumentNumberInputProps> = ({
       case 'driving_license':
         return {
           label: 'Driving License Number',
-          placeholder: 'DL-XXXXXXXX',
-          maxLength: 20,
-          pattern: /^[A-Z0-9-]+$/,
-          format: (val: string) => val.toUpperCase(),
-          validate: (val: string) => val.length >= 8
+          placeholder: 'TN38 20230008943',
+          // 22 covers longest old-slash format: F/TN/040/1234567/2004 = 21 chars
+          maxLength: 22,
+          format: (val: string) => val.toUpperCase().replace(/[^A-Z0-9\s/-]/g, ''),
+          validate: (val: string) =>
+            DRIVING_LICENSE_PATTERNS.some(p => p.test(val.toUpperCase()))
         };
       case 'voter_id':
         return {
           label: 'Voter ID Number',
           placeholder: 'ABC1234567',
-          maxLength: 15,
-          pattern: /^[A-Z0-9]+$/,
-          format: (val: string) => val.toUpperCase(),
-          validate: (val: string) => val.length >= 8
+          maxLength: 10,
+          pattern: /^[A-Z]{3}[0-9]{7}$/,
+          format: (val: string) =>
+            val.toUpperCase().replace(/[^A-Z0-9]/g, ''),
+          validate: (val: string) =>
+            /^[A-Z]{3}[0-9]{7}$/.test(val)
         };
       case 'passport':
         return {
           label: 'File Number',
-          placeholder: 'DL1061291XXXXXX',
-          maxLength: 20,
-          pattern: /^[A-Z0-9-]+$/,
-          format: (val: string) => val.toUpperCase(),
-          validate: (val: string) => /^[A-Z0-9-]{8,20}$/.test(val)
+          placeholder: 'CB1063503341321',
+          maxLength: 15,
+          pattern: /^[A-Z]{2}[0-9]{13}$/,
+          format: (val: string) =>
+            val.toUpperCase().replace(/[^A-Z0-9]/g, ''),
+          validate: (val: string) =>
+            /^[A-Z]{2}[0-9]{13}$/.test(val)
         };
       default:
         return {
@@ -117,7 +152,9 @@ const DocumentNumberInput: React.FC<DocumentNumberInputProps> = ({
     // Apply character restrictions based on document type
     if (documentType === 'aadhar') {
       inputValue = inputValue.replace(/[^\d\s]/g, '');
-    } else if (documentType === 'pan' || documentType === 'driving_license' || documentType === 'voter_id' || documentType === 'passport') {
+    } else if (documentType === 'driving_license') {
+      inputValue = inputValue.replace(/[^A-Za-z0-9\s/-]/g, '');
+    } else if (documentType === 'pan' || documentType === 'voter_id' || documentType === 'passport') {
       inputValue = inputValue.replace(/[^A-Za-z0-9-]/g, '');
     } else if (documentType === 'bank_account' && fieldType === 'account_number') {
       inputValue = inputValue.replace(/\D/g, '');
@@ -154,11 +191,11 @@ const DocumentNumberInput: React.FC<DocumentNumberInputProps> = ({
         case 'pan':
           return 'PAN must be in format: ABCDE1234F';
         case 'driving_license':
-          return 'Driving license number must be at least 8 characters';
+          return 'Invalid Driving License Number Format';
         case 'voter_id':
-          return 'Voter ID must be at least 8 characters';
+          return 'Voter ID must be in format: IVZ2144343';
         case 'passport':
-          return 'Passport must be in format: A1234567';
+          return 'Passport must be in format: CB1063503341321';
         default:
           return 'Invalid format';
       }

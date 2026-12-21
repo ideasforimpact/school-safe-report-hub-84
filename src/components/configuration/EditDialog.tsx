@@ -4,7 +4,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogD
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Textarea } from '@/components/ui/textarea';
+import { TextareaWithVoice } from '@/components/ui/textarea-with-voice';
 
 interface Field {
   name: string;
@@ -111,12 +111,16 @@ export const EditDialog: React.FC<EditDialogProps> = ({
     }
   }, [dialogOpen, value]);
 
-  // Reset form when dialog closes
+  // Reset form when dialog closes.
+  // `initialValues` is intentionally omitted below: callers pass a new object literal on every
+  // render, so including it would reset formData on every parent re-render (wiping in-progress
+  // edits) instead of only when the dialog closes.
   useEffect(() => {
     if (!dialogOpen) {
       setFormData(initialValues);
     }
-  }, [dialogOpen]); // Removed initialValues from dependency array to prevent infinite re-renders
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dialogOpen]);
 
   const handleChange = (name: string, value: string) => {
     setFormData((prev) => ({ ...prev, [name]: value }));
@@ -232,7 +236,7 @@ export const EditDialog: React.FC<EditDialogProps> = ({
             )}
             {fieldLabel && (
               <div className="grid grid-cols-4 items-center gap-4">
-                <label htmlFor="field" className="text-right text-sm font-medium col-span-1">
+                <label htmlFor="field" className="text-right text-sm font-medium inline-flex items-center gap-1 whitespace-nowrap">
                   {fieldLabel} {isRequired && <span className="text-red-500">*</span>}
                 </label>
                 <div className="col-span-3">
@@ -275,7 +279,7 @@ export const EditDialog: React.FC<EditDialogProps> = ({
                       </SelectContent>
                     </Select>
                   ) : extraField.type === 'textarea' ? (
-                    <Textarea
+                    <TextareaWithVoice
                       id={`extraField-${index}`}
                       value={extraField.value}
                       onChange={(e) => extraField.onChange(e.target.value)}

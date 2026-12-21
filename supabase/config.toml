@@ -41,9 +41,9 @@ file_size_limit = "50MiB"
 [auth]
 # The base URL of your website. Used as an allow-list for redirects and for constructing URLs used
 # in emails.
-site_url = "http://localhost:3000"
+site_url = "env(VITE_SITE_URL)"
 # A list of *exact* URLs that auth providers are permitted to redirect to post authentication.
-additional_redirect_urls = ["https://localhost:3000"]
+additional_redirect_urls = ["env(VITE_SITE_URL)"]
 # How long tokens are valid for, in seconds. Defaults to 3600 (1 hour), maximum 604,800 seconds (1
 # week).
 jwt_expiry = 3600
@@ -88,6 +88,22 @@ redirect_uri = "http://localhost:54321/auth/v1/callback"
 url = ""
 
 
+## azure (Microsoft Entra ID / Microsoft 365)
+# Strategy: "common" endpoint accepts any Microsoft account (work, school, personal).
+# Access to the app itself is still gated by the `employees` table via validate-employee,
+# so users without a matching employee record will hit /no-access after sign-in.
+[auth.external.azure]
+enabled = true
+client_id = "env(VITE_AZURE_CLIENT_KEY)"
+secret = "env(VITE_AZURE_SECRET_KEY)"
+
+# Overrides the default auth redirectUrl. Must match a Redirect URI registered in the Azure app.
+redirect_uri = "http://localhost:54321/auth/v1/callback"
+# `url` is the tenant-scoped OAuth authority. /common = any Microsoft account.
+# For single-tenant lock-down, replace `common` with the tenant UUID.
+url = "https://login.microsoftonline.com/common"
+
+
 [analytics]
 enabled = false
 port = 54327
@@ -108,6 +124,58 @@ verify_jwt = true
 [functions.backoffice-client-management]
 verify_jwt = false
 
+[functions.client-api-calls]
+verify_jwt = false
+
 [functions.edusafe-resource-client]
 verify_jwt = false
 
+[functions.safe-school-auth-info]
+verify_jwt = false
+
+[functions.safe-school-auth-refresh]
+verify_jwt = false
+
+[functions.safe-school-auth-logout]
+verify_jwt = false
+
+[functions.safe-school-auth-verify]
+verify_jwt = false
+
+[functions.visitor-management]
+verify_jwt = false
+
+[functions.get-trusted-vehicles]
+verify_jwt = false
+
+[functions.get-visitor-vehicle-types]
+verify_jwt = false
+
+[functions.visitor-exit]
+verify_jwt = false
+
+[functions.update-trusted-vehicle-status]
+verify_jwt = false
+
+[functions.get-student-people-involved]
+verify_jwt = false
+
+[functions.sync-child-audit-template]
+verify_jwt = true
+ 
+[functions.list-child-audit-unseeded-clients]
+verify_jwt = true
+
+[functions.classify-incident]
+verify_jwt = false
+
+[functions.list-assessments]
+enabled = true
+verify_jwt = false
+import_map = "./functions/list-assessments/deno.json"
+# Uncomment to specify a custom file path to the entrypoint.
+# Supported file extensions are: .ts, .js, .mjs, .jsx, .tsx
+entrypoint = "./functions/list-assessments/index.ts"
+# Specifies static files to be bundled with the function. Supports glob patterns.
+# For example, if you want to serve static HTML pages in your function:
+# static_files = [ "./functions/list-assessments/*.html" ]

@@ -1,12 +1,15 @@
 
 import React, { useState } from 'react';
 import { FileItem } from '@/types/incident';
-import { Textarea } from '@/components/ui/textarea';
+import { TextareaWithVoice } from '@/components/ui/textarea-with-voice';
 import { Button } from '@/components/ui/button';
-import MultipleFilesUpload from '@/components/MultipleFilesUpload';
 import { useAddIncidentComment } from '@/hooks/useAddIncidentComment';
 import { Paperclip, Send, Loader2, CheckCircle } from 'lucide-react';
 import { toast } from 'sonner';
+import DragDropFileUpload from '../file/DragDropFileUpload';
+import { DemoActionButton } from '@/components/incidents/DemoActionButton';
+import { getNextCommentScenario } from '@/demo_client/incident/auxiliaryDemo';
+import { COMMENT_MAX_LENGTH } from '@/components/constants';
 
 interface InlineCommentFormProps {
   incidentId: string;
@@ -36,6 +39,11 @@ const InlineCommentForm: React.FC<InlineCommentFormProps> = ({
   const handleSubmit = async () => {
     if (!commentText.trim()) {
       toast.error('Please enter a comment');
+      return;
+    }
+
+    if (commentText.length > COMMENT_MAX_LENGTH) {
+      toast.error(`Comment cannot exceed ${COMMENT_MAX_LENGTH} characters`);
       return;
     }
 
@@ -85,27 +93,42 @@ const InlineCommentForm: React.FC<InlineCommentFormProps> = ({
     }
   };
 
+  // Demo Setup: cycle through three pre-canned comment texts. Calls
+  // the same setCommentText the textarea uses, so existing length
+  // validation and Save-button-disabled state keep working.
+  const handleDemoCommentApply = () => {
+    const text = getNextCommentScenario();
+    if (text) setCommentText(text.slice(0, COMMENT_MAX_LENGTH));
+  };
+
   return (
     <div className="bg-white rounded-md border shadow-sm p-4">
-      <h3 className="font-medium text-lg mb-3">Add Comment</h3>
-      
+      <div className="flex justify-between items-start mb-3 gap-2">
+        <h3 className="font-medium text-lg">Add Comment <span className="text-red-500">*</span></h3>
+        {/* Renders only when VITE_IS_DEMO_SETUP=true. */}
+        <DemoActionButton
+          onActivate={handleDemoCommentApply}
+          label="Fill demo comment"
+        />
+      </div>
+
       <div className="space-y-4">
         <div className="flex flex-col space-y-2">
-          <Textarea
+          <TextareaWithVoice
             placeholder="Type your comment here..."
             value={commentText}
-            onChange={(e) => setCommentText(e.target.value)}
+            onChange={(e) => setCommentText(e.target.value.slice(0, COMMENT_MAX_LENGTH))}
             className="min-h-[80px] w-full resize-none"
             disabled={isSubmitting}
-            maxLength={200}
+            maxLength={COMMENT_MAX_LENGTH}
           />
           <p className="text-xs text-gray-500 text-right">
-            {commentText.length}/200 characters
+            {Math.min((commentText ?? '').length, COMMENT_MAX_LENGTH)}/{COMMENT_MAX_LENGTH} characters
           </p>
           
           {showFileUpload && (
             <div className="border-t pt-3 mt-2">
-              <MultipleFilesUpload
+              <DragDropFileUpload
                 onFilesChange={setCommentFiles}
                 initialFiles={commentFiles}
                 maxFiles={3}
@@ -128,7 +151,7 @@ const InlineCommentForm: React.FC<InlineCommentFormProps> = ({
           
           <Button 
             onClick={handleSubmit}
-            disabled={!commentText.trim() || isSubmitting}
+            disabled={!commentText.trim() || commentText.length > COMMENT_MAX_LENGTH || isSubmitting}
             className="flex items-center gap-1 min-w-[140px]"
           >
             {isSubmitting ? (
