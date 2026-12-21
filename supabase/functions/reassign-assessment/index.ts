@@ -47,7 +47,7 @@ serve(async (req) => {
 // ─── handle ──────────────────────────────────────────────────────────────────
 
 async function handle(body: any): Promise<Response> {
-  const { assessment_id, client_id, assigned_to, assignee } = body;
+  const { assessment_id, client_id, assigned_to, assignee, assigned_by } = body;
   const base_url = Deno.env.get("SITE_URL") ?? "";
 
   if (!assessment_id || !client_id || !assigned_to) {
@@ -71,15 +71,23 @@ async function handle(body: any): Promise<Response> {
     );
   }
 
-  const { error: updateError } = await supabaseClient
-    .from("assessments")
-    .update({ assigned_to, updated_at: new Date().toISOString() })
-    .eq("assessment_id", assessment_id)
-    .eq("client_id", client_id);
-
-  if (updateError) {
+  if (assessmentData.assigned_to === assigned_to) {
     return new Response(
-      JSON.stringify({ error: updateError.message }),
+      JSON.stringify({ error: "Assessment is already assigned to this employee" }),
+      { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+    );
+  }
+
+  const { error: reassignError } = await supabaseClient.rpc("reassign_assessment_attempt", {
+    p_assessment_id: assessmentData.id,
+    p_client_id: client_id,
+    p_assigned_to: assigned_to,
+    p_assigned_by: assigned_by ?? null,
+  });
+
+  if (reassignError) {
+    return new Response(
+      JSON.stringify({ error: reassignError.message }),
       { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
     );
   }

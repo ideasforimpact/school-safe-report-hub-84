@@ -1,5 +1,6 @@
 
 import { supabase } from "@/integrations/supabase/client";
+import { FunctionsHttpError } from "@supabase/supabase-js";
 import { Vehicle, VehicleType, VehicleChallans, VehicleTypeOption, VehicleVerificationData, VehicleCertificateRenewal, VehicleCertificateRenewalRow,VehicleMaintenanceHistoryEntry } from "@/types/transportSafety";
 import { UploadedDocument } from "@/types/fileTypes";
 
@@ -59,12 +60,29 @@ export interface RawChallan {
 
 // ─── Edge function invoker ────────────────────────────────────────────────────
 
+// Thrown when the `vehicles` edge function rejects a registration number that
+// another vehicle of the same client already uses (HTTP 409).
+export class DuplicateRegistrationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'DuplicateRegistrationError';
+  }
+}
+
 async function invokeVehicles<T = unknown>(operation: string, payload: Record<string, unknown> = {}): Promise<T> {
   const { data, error } = await supabase.functions.invoke(`vehicles/${operation}`, {
     body: payload,
   });
 
-  if (error) throw error;
+  if (error) {
+    if (error instanceof FunctionsHttpError && error.context?.status === 409) {
+      const body = await error.context.json().catch(() => null);
+      if (body?.error === 'DUPLICATE_REGISTRATION_NUMBER') {
+        throw new DuplicateRegistrationError(body.message || 'A vehicle with this registration number already exists.');
+      }
+    }
+    throw error;
+  }
   if (data?.error) throw new Error(data.error);
   return data as T;
 }
@@ -494,6 +512,19 @@ export const checkExistingRegistrations = async (
     clientId,
   });
   return data.registrationNumbers || [];
+};
+
+// Server-side duplicate lookup for a single registration number (same rules as
+// the `create` guard: per client, case/space/hyphen-insensitive).
+export const isRegistrationNumberTaken = async (
+  registrationNumber: string,
+  clientId: string,
+): Promise<boolean> => {
+  const data = await invokeVehicles<{ exists: boolean }>('check_registration_duplicate', {
+    registrationNumber,
+    clientId,
+  });
+  return !!data.exists;
 };
 
 // Vehicle types change rarely within a session — dedupe the several independent

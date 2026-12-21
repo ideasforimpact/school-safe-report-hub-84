@@ -72,6 +72,13 @@ const AddDocumentForm: React.FC<AddDocumentFormProps> = ({ employeeId, onSuccess
     return docType?.name === 'passport' || typeId === '5';
   };
 
+  // #974: Aadhaar, PAN, Passport and Voter ID are captured as number only (no file upload).
+  // Driving Licence is intentionally excluded and still needs a file.
+  const isNumberOnlyGovId = (typeId: string): boolean => {
+    const docType = documentTypes.find(type => type.id === typeId);
+    return ['aadhar', 'pan', 'passport', 'voter_id'].includes(docType?.name || '');
+  };
+
   // Check if selected type is bank account
   const isBankAccount = (typeId: string): boolean => {
     const docType = documentTypes.find(type => type.id === typeId);
@@ -181,7 +188,8 @@ const AddDocumentForm: React.FC<AddDocumentFormProps> = ({ employeeId, onSuccess
     }
 
     // For non-bank accounts, validate document image
-    if (!isBankAccount(selectedTypeId) && !values.documentImage) {
+    // #974: not required for number-only gov IDs (Aadhaar, PAN, Passport, Voter ID)
+    if (!isBankAccount(selectedTypeId) && !isNumberOnlyGovId(selectedTypeId) && !values.documentImage) {
       toast({
         title: 'Error',
         description: 'Please upload a document image',
@@ -233,7 +241,10 @@ const AddDocumentForm: React.FC<AddDocumentFormProps> = ({ employeeId, onSuccess
         employeeId,
         documentTypeId: selectedTypeId,
         documentNumber: values.documentNumber,
-        documentImage: isBankAccount(selectedTypeId) ? 'not-required-for-bank-account' : values.documentImage,
+        documentImage: isBankAccount(selectedTypeId)
+          ? 'not-required-for-bank-account'
+          // #974: number-only gov IDs are sent without a file
+          : (isNumberOnlyGovId(selectedTypeId) ? '' : values.documentImage),
         documentStatusId: pendingStatus?.id,
         verificationStatus: 'pending' as 'pending' | 'verified' | 'failed',
         params: params // Add params object with DOB for driving license or account details for bank

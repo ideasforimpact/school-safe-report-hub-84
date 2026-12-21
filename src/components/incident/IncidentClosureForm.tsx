@@ -31,6 +31,11 @@ interface ContributingFactorOption {
   weight: string;
 }
 
+// Keep stable empty-array references for optional props to avoid new arrays on each render.
+// Prevents useEffect dependency changes and infinite render loops when props are omitted.
+const EMPTY_FACTOR_OPTIONS: ContributingFactorOption[] = [];
+const EMPTY_ATTACHMENTS: FileItem[] = [];
+
 interface IncidentClosureFormProps {
   incident: Incident;
   isOpen: boolean;
@@ -51,8 +56,8 @@ const IncidentClosureForm: React.FC<IncidentClosureFormProps> = ({
   isOpen,
   onClose,
   onSubmit,
-  factorOptions = [],
-  preloadedClosureAttachments = [],
+  factorOptions = EMPTY_FACTOR_OPTIONS,
+  preloadedClosureAttachments = EMPTY_ATTACHMENTS,
 }) => {
   // Initialize with existing data using correct field names with fallbacks
   const [rootCause, setRootCause] = useState(

@@ -1,6 +1,7 @@
 
 import { supabase } from '@/integrations/supabase/client';
 import { Employee, VerificationDocument } from '@/types/employeeVerification';
+import { maskDocumentNumber } from '@/lib/maskDocumentNumber';
 
 // Module-level dedup for fetchEmployeeDocuments: concurrent calls for the same key share
 // one in-flight request; sequential calls within 3s return the last result without a
@@ -161,8 +162,8 @@ export const fetchEmployeeVerificationData = async (
         qualification: personalDetails.qualification || undefined,
       },
       professionalOtherDetails: {
-        aadharNo: otherDetails.aadhaar_number || undefined,
-        panNo: otherDetails.pan_number || undefined,
+        aadharNo: maskDocumentNumber(otherDetails.aadhaar_number) || undefined, // #974
+        panNo: maskDocumentNumber(otherDetails.pan_number) || undefined, // #974
         esiNo: otherDetails.esi_number || undefined,
         pfNo: otherDetails.pf_number || undefined,
         exitDate: otherDetails.exit_date || undefined,

@@ -323,10 +323,10 @@ const LazyIncidentsTable: React.FC<LazyIncidentsTableProps> = ({
   }
 
   return (
-    <div className="bg-white rounded-lg shadow overflow-hidden">
+    <>
       {aiRecommendationDialog}
       {content}
-    </div>
+    </>
   );
 };
 

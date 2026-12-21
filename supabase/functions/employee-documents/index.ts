@@ -1,9 +1,21 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.43.1";
 import { v4 as uuidv4 } from "https://esm.sh/uuid@10.0.0";
+import { encryptDocNumber, isProtectedDocType, maskDocNumber, maskIdFieldsDeep } from "../_shared/docNumberCrypto.ts";
 
 type SupabaseClient = ReturnType<typeof createClient>;
 type CorsHeaders = Record<string, string>;
+
+// #974: Aadhaar, PAN, Passport and Voter ID numbers are never returned in full.
+// Driving Licence and other types are returned unchanged.
+function exposeDocNumber(typeName: string | null | undefined, value: string | null | undefined): string {
+  if (!value) return '';
+  return isProtectedDocType(typeName) ? (maskDocNumber(value) || '') : value;
+}
+
+function exposeIdJson<T>(typeName: string | null | undefined, value: T): T {
+  return isProtectedDocType(typeName) ? maskIdFieldsDeep(value) : value;
+}
 
 interface DocumentData {
   documentImage: string;
@@ -397,7 +409,7 @@ async function handleUpdateVerificationStatus(
       employeeId: updateData.employee_id,
       documentTypeId: updateData.document_type_id,
       documentTypeName: updateData.document_type?.name || '',
-      documentNumber: updateData.document_number || '',
+      documentNumber: exposeDocNumber(updateData.document_type?.name, updateData.document_number),
       documentImage: updateData.document_url ? 
         (updateData.document_url.startsWith('https://') ? 
           updateData.document_url : 
@@ -406,7 +418,7 @@ async function handleUpdateVerificationStatus(
       verificationStatus: updateData.verification_status,
       documentStatusId: updateData.document_status_id,
       documentStatusName: updateData.document_status?.name || '',
-      employee_docs_log: updateData.employee_docs_log || [],
+      employee_docs_log: exposeIdJson(updateData.document_type?.name, updateData.employee_docs_log || []),
       createdAt: updateData.created_at,
       updatedAt: updateData.updated_at
     };
@@ -495,8 +507,16 @@ async function handleDocumentUpload(employeeId: string, documentData: DocumentDa
     
     console.log("Using document status ID:", pendingStatusId);
     
-    // Store document number directly in plaintext without encryption
-    const plainTextDocNumber = documentNumber;
+    // #974: Aadhaar, PAN, Passport and Voter ID numbers are encrypted at rest.
+    // Other types (incl. Driving Licence) are stored as before.
+    const { data: uploadDocType } = await supabase
+      .from('employee_document_type')
+      .select('name')
+      .eq('id', restDocumentData.documentTypeId)
+      .maybeSingle();
+    const plainTextDocNumber = isProtectedDocType(uploadDocType?.name)
+      ? await encryptDocNumber(documentNumber)
+      : documentNumber;
     
     // Add initial log entry for document creation
     const initialLogEntry = {
@@ -512,7 +532,7 @@ async function handleDocumentUpload(employeeId: string, documentData: DocumentDa
     const newDocumentRecord = {
       employee_id: employeeId,
       document_type_id: restDocumentData.documentTypeId,
-      document_number: plainTextDocNumber, // Store as plaintext
+      document_number: plainTextDocNumber, // Encrypted for #974 gov IDs, plaintext otherwise
       document_url: filePath,
       verification_status: 'pending',
       document_status_id: pendingStatusId, // Added document_status_id pointing to pending status
@@ -552,7 +572,7 @@ async function handleDocumentUpload(employeeId: string, documentData: DocumentDa
       employeeId: insertData.employee_id,
       documentTypeId: insertData.document_type_id,
       documentTypeName: insertData.document_type?.name || '',
-      documentNumber: documentNumber || '',
+      documentNumber: exposeDocNumber(insertData.document_type?.name, documentNumber),
       documentImage: `${Deno.env.get('SUPABASE_URL') || Deno.env.get('URL') || ''}/storage/v1/object/public/employee-documents/${filePath}`,
       verificationStatus: insertData.verification_status,
       documentStatusId: insertData.document_status_id,
@@ -707,20 +727,20 @@ async function handleListDocuments(employeeId: string, clientId: string | null, 
         employeeId: doc.employee_id,
         documentTypeId: doc.document_type_id || '',
         documentTypeName: doc.document_type?.name || '',
-        documentNumber: doc.document_number || '',
+        documentNumber: exposeDocNumber(doc.document_type?.name, doc.document_number),
         documentImage: documentUrl,
         verificationStatus: doc.verification_status || 'pending',
         documentStatusId: doc.document_status_id,
         documentStatusName: doc.document_status?.name || '',
         verifiedByEmployeeId: doc.verified_by || null,
         rejectReason: doc.reject_reason || null,
-        apiResponseData: doc.api_response_data || null,
+        apiResponseData: exposeIdJson(doc.document_type?.name, doc.api_response_data || null),
         apiVerificationStatus: doc.api_verification_status || null,
         apiVerificationDate: doc.api_verification_date || null,
         apiVerificationMethod: doc.api_verification_method || null,
         params: doc.params || {}, // Include params in the response
-        latestSuccessLog: latestSuccessLogByDocId[doc.id] || null,
-        employee_docs_log: Array.isArray(doc.employee_docs_log) ? doc.employee_docs_log : [],
+        latestSuccessLog: exposeIdJson(doc.document_type?.name, latestSuccessLogByDocId[doc.id] || null),
+        employee_docs_log: exposeIdJson(doc.document_type?.name, Array.isArray(doc.employee_docs_log) ? doc.employee_docs_log : []),
         documents_files: Array.isArray(doc.documents_files) ? doc.documents_files : [],
         comments: Array.isArray(doc.comments) ? doc.comments : [],
         personalInfo: doc.personal_info || null,
@@ -1093,12 +1113,12 @@ async function handleAadharOtpVerify(body: RequestBody, supabase: SupabaseClient
       employeeId: updatedDoc.employee_id,
       documentTypeId: updatedDoc.document_type_id,
       documentTypeName: updatedDoc.document_type?.name || '',
-      documentNumber: updatedDoc.document_number || '',
+      documentNumber: exposeDocNumber(updatedDoc.document_type?.name, updatedDoc.document_number),
       documentImage: documentUrl,
       verificationStatus: updatedDoc.verification_status,
       documentStatusId: updatedDoc.document_status_id,
       documentStatusName: updatedDoc.document_status?.name || '',
-      employee_docs_log: updatedDoc.employee_docs_log,
+      employee_docs_log: exposeIdJson(updatedDoc.document_type?.name, updatedDoc.employee_docs_log),
       params: updatedDoc.params || {}, // Include params in the response
       createdAt: updatedDoc.created_at,
       updatedAt: updatedDoc.updated_at

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ResourceCategory } from '@/types/eduSafeTypes';
+import { ResourceCategory, RESOURCE_CATEGORIES } from '@/types/eduSafeTypes';
 import { useEduSafe } from '@/contexts/edusafe/EduSafeContext';
 import { useAuth } from '@/contexts/auth/AuthContext';
 import { FileText, X } from 'lucide-react';
@@ -90,15 +90,14 @@ const ResourceUploadForm: React.FC<ResourceUploadFormProps> = ({ onComplete }) =
     fetchExistingTitles();
   }, [user?.clientId]);
   
-  // Function to validate title - only allow letters, numbers, spaces, and basic punctuation
+  // Function to validate title - only allow letters, numbers, spaces, hyphens, and apostrophes
   const validateTitle = (value: string) => {
-    // Allow letters, numbers, spaces, hyphens, and apostrophes
-    const validTitleRegex = /^[a-zA-Z0-9\s\-'()]+$/;
-    
+    const validTitleRegex = /^[a-zA-Z0-9\s\-']+$/;
+
     if (!validTitleRegex.test(value)) {
       return 'Title can only contain letters, numbers, spaces, hyphens, and apostrophes';
     }
-    
+
     return '';
   };
   
@@ -354,12 +353,9 @@ const ResourceUploadForm: React.FC<ResourceUploadFormProps> = ({ onComplete }) =
               <SelectValue placeholder="Select category" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="posters">Posters</SelectItem>
-              <SelectItem value="policy">Policy</SelectItem>
-              <SelectItem value="guidelines">Guidelines</SelectItem>
-              <SelectItem value="forms">Forms</SelectItem>
-              <SelectItem value="youtube">YouTube Link</SelectItem>
-              <SelectItem value="other">Other</SelectItem>
+              {RESOURCE_CATEGORIES.map(({ value, label }) => (
+                <SelectItem key={value} value={value}>{label}</SelectItem>
+              ))}
             </SelectContent>
           </Select>
         </div>

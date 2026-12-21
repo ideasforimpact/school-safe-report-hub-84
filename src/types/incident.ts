@@ -18,7 +18,7 @@ export type SchoolFacility = string;
 
 export interface Person {
   name: string;
-  role: 'Student' | 'Staff' | 'Other';
+  role: 'Student' | 'Staff' | 'Other' | '';
   notes?: string;
   id?: string;
   student_id?:string;

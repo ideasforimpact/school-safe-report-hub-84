@@ -2,6 +2,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.43.1";
 import { logVerificationError, logVerificationSuccess } from "../_shared/verificationAuditlog.ts";
 import { recordEmployeeVerificationApiCall } from "../_shared/employeeVerificationApiCalls.ts";
+import { decryptDocNumber, maskIdFieldsDeep } from "../_shared/docNumberCrypto.ts";
 
 // CORS headers setup
 const corsHeaders = {
@@ -77,7 +78,9 @@ async function callVoterIdProvider(
   const success = provider === 'quickekyc'
     ? (rawApiResponse.status_code === 200 && rawApiResponse.status === 'success')
     : (data.success && data.status_code === 200);
-  return { success, data, rawApiResponse };
+  // #974: success is decided on the raw response above; everything returned from here
+  // gets persisted/logged/sent to the UI, so the Voter ID number is masked.
+  return { success, data: maskIdFieldsDeep(data), rawApiResponse: maskIdFieldsDeep(rawApiResponse) };
 }
 
 serve(async (req) => {
@@ -189,7 +192,7 @@ serve(async (req) => {
     
     const { data: document, error: documentError } = await supabase
       .from('employee_documents')
-      .select('employee_docs_log, employee_id, document_type_id')
+      .select('employee_docs_log, employee_id, document_type_id, document_number')
       .eq('id', documentId)
       .single();
     
@@ -223,7 +226,19 @@ serve(async (req) => {
 
     // Handle API verification: primary = QuickEKYC, fallback = Surepass
     if (action === 'apiVerify') {
-      if (!documentNumber) {
+      // #974: stored encrypted; decrypt server-side only here, just before the provider call.
+      // Falls back to the request body number for legacy callers / rows.
+      let voterNumber: string | null;
+      try {
+        voterNumber = (await decryptDocNumber(document?.document_number)) || documentNumber;
+      } catch (decryptError) {
+        console.error("Document number decryption failed:", (decryptError as Error).message);
+        return new Response(
+          JSON.stringify({ error: "Document number could not be read. Please contact support." }),
+          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+      if (!voterNumber) {
         return new Response(
           JSON.stringify({ error: "Voter ID number is required for API verification" }),
           { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
@@ -259,7 +274,7 @@ serve(async (req) => {
       try {
         // 1) Try primary provider (QuickEKYC)
         console.log(`Making request to primary (QuickEKYC) API for Voter ID verification`);
-        const primaryResult = await callVoterIdProvider(PRIMARY_PROVIDER, documentNumber);
+        const primaryResult = await callVoterIdProvider(PRIMARY_PROVIDER, voterNumber);
         console.log('Primary (QuickEKYC) API response:', JSON.stringify(primaryResult.rawApiResponse));
 
         // Record API result for primary provider (updates success/failed).
@@ -298,7 +313,7 @@ serve(async (req) => {
             response: data,
             documentTypeId: documentTypeId ?? undefined,
             documentTypeName: 'VOTER_ID',
-            documentNumber: documentNumber
+            documentNumber: voterNumber
           });
           return new Response(
             JSON.stringify({
@@ -325,7 +340,7 @@ serve(async (req) => {
             response: primaryResult.data,
             documentTypeId: documentTypeId ?? undefined,
             documentTypeName: 'VOTER_ID',
-            documentNumber: documentNumber
+            documentNumber: voterNumber
           });
           return new Response(
             JSON.stringify({
@@ -348,7 +363,7 @@ serve(async (req) => {
 
         lastAttemptedProvider = 'surepass';
         console.log(`Primary failed; calling fallback (Surepass) API for Voter ID verification`);
-        const fallbackResult = await callVoterIdProvider(FALLBACK_PROVIDER, documentNumber);
+        const fallbackResult = await callVoterIdProvider(FALLBACK_PROVIDER, voterNumber);
         console.log('Fallback (Surepass) API response:', JSON.stringify(fallbackResult.rawApiResponse));
 
         // Record API result for fallback provider (updates other_provider_* counters).
@@ -387,7 +402,7 @@ serve(async (req) => {
             response: data,
             documentTypeId: documentTypeId ?? undefined,
             documentTypeName: 'VOTER_ID',
-            documentNumber: documentNumber
+            documentNumber: voterNumber
           });
           return new Response(
             JSON.stringify({
@@ -468,7 +483,7 @@ serve(async (req) => {
           bothFallback,
           documentTypeId: documentTypeId ?? undefined,
           documentTypeName: 'VOTER_ID',
-          documentNumber: documentNumber
+          documentNumber: voterNumber
         });
         return new Response(
           JSON.stringify({
@@ -508,7 +523,7 @@ serve(async (req) => {
           bothFallback: lastAttemptedProvider === 'surepass',
           documentTypeId: documentTypeId ?? undefined,
           documentTypeName: 'VOTER_ID',
-          documentNumber: documentNumber
+          documentNumber: voterNumber
         });
         let userFriendlyError = "Something went wrong during Voter ID verification. Please try again.";
         let errorCode = "INTERNAL_ERROR";

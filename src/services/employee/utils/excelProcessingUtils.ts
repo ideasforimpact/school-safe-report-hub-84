@@ -149,7 +149,7 @@ export const parseCSVFile = async (file: File): Promise<RawEmployeeData[]> => {
             return row;
           });
           
-          console.log("Raw CSV data:", JSON.stringify(jsonData));
+          console.log("Raw CSV data rows:", jsonData.length); // #974: rows carry Aadhaar/PAN, log count only
           
           // Use the same mapping logic as Excel
           const employeeData: RawEmployeeData[] = jsonData.map((row: Record<string, string>, index: number) => {
@@ -309,17 +309,17 @@ export const parseCSVFile = async (file: File): Promise<RawEmployeeData[]> => {
               biometricUserId: getFieldValue(['Biometric User ID', 'Biometric ID', 'biometricUserId', 'biometric_user_id']),
             };
             
-            console.log(`Mapped CSV row ${index + 1}:`, mappedData);
+            console.log(`Mapped CSV row ${index + 1}`); // #974: no row data (Aadhaar/PAN)
             
             if (!mappedData.email) {
-              console.warn(`Warning: CSV Row ${index + 1} is missing email address. Original row:`, row);
+              console.warn(`Warning: CSV Row ${index + 1} is missing email address.`); // #974: no row data
               console.warn(`Available columns for this row:`, Object.keys(row));
             }
             
             return mappedData;
           });
           
-          console.log("Processed CSV employee data:", employeeData);
+          console.log("Processed CSV employee rows:", employeeData.length); // #974: no row data
           resolve(employeeData);
         } catch (error) {
           console.error("Error parsing CSV file:", error);
@@ -379,7 +379,7 @@ export const parseExcelFile = async (file: File): Promise<RawEmployeeData[]> => 
           
           // Convert the worksheet to JSON with raw: true to get all data types preserved
           const jsonData = XLSX.utils.sheet_to_json(worksheet, { raw: true, defval: '' });
-          console.log("Raw Excel data:", JSON.stringify(jsonData));
+          console.log("Raw Excel data rows:", jsonData.length); // #974: rows carry Aadhaar/PAN, log count only
           
           // Identify column headers for debugging
           console.log("Available columns:", Object.keys(jsonData[0] || {}));
@@ -559,18 +559,18 @@ export const parseExcelFile = async (file: File): Promise<RawEmployeeData[]> => 
             };
             
             // Log each mapped row to debug
-            console.log(`Mapped row ${index + 1}:`, mappedData);
+            console.log(`Mapped row ${index + 1}`); // #974: no row data (Aadhaar/PAN)
             
             // Extra validation for required fields, especially email
             if (!mappedData.email) {
-              console.warn(`Warning: Row ${index + 1} is missing email address. Original row:`, row);
+              console.warn(`Warning: Row ${index + 1} is missing email address.`); // #974: no row data
               console.warn(`Available columns for this row:`, Object.keys(row));
             }
             
             return mappedData;
           });
           
-          console.log("Processed employee data:", employeeData);
+          console.log("Processed employee rows:", employeeData.length); // #974: no row data
           
           resolve(employeeData);
         } catch (error) {

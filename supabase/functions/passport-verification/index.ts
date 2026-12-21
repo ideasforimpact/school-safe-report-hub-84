@@ -2,6 +2,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.43.1";
 import { logVerificationError, logVerificationSuccess } from "../_shared/verificationAuditlog.ts";
 import { recordEmployeeVerificationApiCall } from "../_shared/employeeVerificationApiCalls.ts";
+import { decryptDocNumber, maskDocNumber, maskIdFieldsDeep } from "../_shared/docNumberCrypto.ts";
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -75,7 +76,8 @@ serve(async (req) => {
         return new Response(JSON.stringify({ error: 'Document not found' }), { status: 404, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
       }
 
-      const fileNumber = document.document_number; // passport file number
+      // #974: passport file number is stored encrypted; decrypt only for the provider call
+      const fileNumber = await decryptDocNumber(document.document_number); // passport file number
       const dob = document.params?.DOB;
       const existingLogs = document.employee_docs_log || [];
       const employeeId = document.employee_id;
@@ -123,7 +125,7 @@ serve(async (req) => {
 
       try {
         console.log("Making request to Surepass API to verify passport with:", {
-          fileNumber,
+          fileNumber: maskDocNumber(fileNumber),
           dob,
           baseUrl
         });
@@ -210,7 +212,9 @@ serve(async (req) => {
         // Parse JSON response
         let apiResponse;
         try {
-          apiResponse = await response.json();
+          // #974: logic below only reads success/status_code/message, so mask the file number
+          // before the response is logged, persisted or returned
+          apiResponse = maskIdFieldsDeep(await response.json());
         } catch (parseError: any) {
           // If JSON parsing fails, it's likely a connection/network issue
           const logEntry = {

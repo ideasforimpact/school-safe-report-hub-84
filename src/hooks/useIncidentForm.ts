@@ -83,7 +83,7 @@ export const useIncidentForm = () => {
   };
  
   const addPerson = () => {
-    setPeople([...peopleInvolved, { name: '', role: 'Student', notes: '' }]);
+    setPeople([...peopleInvolved, { name: '', role: '', notes: '' }]);
   };
  
   const removePerson = (index: number) => {

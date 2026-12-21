@@ -2,6 +2,7 @@
 import { BrowserRouter as Router } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import App from './App';
+import ScrollToTop from './components/ScrollToTop';
 import { AuthProvider } from './contexts/AuthContext';
 import { EmployeeProvider } from './store/EmployeeContext';
 import { ClientProvider } from './contexts/ClientContext';
@@ -23,6 +24,7 @@ const queryClient = new QueryClient({
 const AppWrapper = () => {
   return (
     <Router>
+      <ScrollToTop />
       <QueryClientProvider client={queryClient}>
         <EmployeeProvider>
           <ClientProvider>

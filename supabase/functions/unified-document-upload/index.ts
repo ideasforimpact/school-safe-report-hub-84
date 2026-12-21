@@ -1,6 +1,7 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { getSupabaseUrl, getSupabaseServiceRoleKey } from '../_shared/env.ts';
+import { encryptDocNumber, isProtectedDocType, maskDocNumber } from '../_shared/docNumberCrypto.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -25,7 +26,8 @@ interface DocumentUploadRequest {
   clientId: string;
   documentTypeId: string;
   documentNumber?: string;
-  documentFile: {
+  // #974: optional for number-only gov IDs (Aadhaar, PAN, Passport, Voter ID)
+  documentFile?: {
     name: string;
     type: string;
     size: number;
@@ -71,7 +73,7 @@ serve(async (req) => {
     const body: DocumentUploadRequest = await req.json();
     const { employeeId, clientId, documentTypeId, documentNumber, documentFile, params } = body;
 
-    if (!employeeId || !clientId || !documentTypeId || !documentFile) {
+    if (!employeeId || !clientId || !documentTypeId) {
       return new Response(JSON.stringify({ error: 'Missing required fields' }), { 
         status: 400, 
         headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
@@ -107,6 +109,22 @@ serve(async (req) => {
       });
     }
 
+    // #974: Aadhaar, PAN, Passport and Voter ID are number-only (no file upload).
+    // Every other type (incl. Driving Licence) still requires a file as before.
+    const isNumberOnlyGovId = isProtectedDocType(docType.name);
+    if (!isNumberOnlyGovId && !documentFile) {
+      return new Response(JSON.stringify({ error: 'Missing required fields' }), { 
+        status: 400, 
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
+      });
+    }
+    if (isNumberOnlyGovId && !documentNumber) {
+      return new Response(JSON.stringify({ error: 'Document number is required' }), { 
+        status: 400, 
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
+      });
+    }
+
     // 3) Get pending status ID
     const { data: pendingStatus, error: statusErr } = await supabase
       .from('document_status')
@@ -122,8 +140,10 @@ serve(async (req) => {
     }
 
     // 4) Upload file to storage (single file, no loop)
+    // #974: upload disabled for number-only gov IDs (Aadhaar, PAN, Passport, Voter ID).
+    // The existing upload logic below is kept as-is for all other document types.
     let storagePath = '';
-    try {
+    if (documentFile && !isNumberOnlyGovId) try {
       const base64Data = documentFile.base64.split(',')[1] || documentFile.base64;
       const binaryData = Uint8Array.from(atob(base64Data), c => c.charCodeAt(0));
       
@@ -158,8 +178,11 @@ serve(async (req) => {
     const documentData = {
       employee_id: employeeId,
       document_type_id: documentTypeId,
-      document_number: documentNumber || null,
-      document_url: storagePath, // Store only the file path
+      // #974: gov ID numbers are stored encrypted at rest
+      document_number: isNumberOnlyGovId
+        ? await encryptDocNumber(documentNumber)
+        : (documentNumber || null),
+      document_url: storagePath || null, // Store only the file path
       verification_status: 'pending',
       document_status_id: pendingStatus.id,
       params: params || {},
@@ -167,7 +190,7 @@ serve(async (req) => {
       updated_at: new Date().toISOString()
     };
 
-    console.log('Creating document record:', documentData);
+    console.log('Creating document record:', { ...documentData, document_number: maskDocNumber(documentData.document_number) });
 
     const { data: documentRecord, error: insertError } = await supabase
       .from('employee_documents')
@@ -196,7 +219,7 @@ serve(async (req) => {
       });
     }
 
-    console.log('Document record created successfully:', documentRecord);
+    console.log('Document record created successfully:', documentRecord.id);
 
     // 6) Best-effort sync back to the Users module: Aadhaar/PAN/Passport
     // uploaded here should replace the matching profile document so the two
@@ -204,7 +227,8 @@ serve(async (req) => {
     // document above is already saved.
     let profileSyncWarning: string | undefined;
     const profileDocKey = PROFILE_DOCUMENT_KEY_BY_TYPE[docType.name];
-    if (profileDocKey) {
+    // #974: skipped for number-only gov IDs, since no file is uploaded for them
+    if (profileDocKey && documentFile && !isNumberOnlyGovId) {
       try {
         const base64Data = documentFile.base64.split(',')[1] || documentFile.base64;
         const profileBinaryData = Uint8Array.from(atob(base64Data), c => c.charCodeAt(0));
@@ -261,8 +285,10 @@ serve(async (req) => {
         employeeId: documentRecord.employee_id,
         documentTypeId: documentRecord.document_type_id,
         documentTypeName: documentRecord.document_type?.name || '',
-        documentNumber: documentRecord.document_number,
-        documentImage: `${normalizedBase}/employee-documents/${storagePath}`, // Full URL for frontend
+        documentNumber: isNumberOnlyGovId
+          ? maskDocNumber(documentNumber)
+          : documentRecord.document_number,
+        documentImage: storagePath ? `${normalizedBase}/employee-documents/${storagePath}` : null, // Full URL for frontend
         verificationStatus: documentRecord.verification_status,
         documentStatusId: documentRecord.document_status_id,
         documentStatusName: documentRecord.document_status?.name || '',

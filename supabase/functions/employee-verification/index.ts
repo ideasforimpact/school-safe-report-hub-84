@@ -3,6 +3,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.43.1";
 import { logVerificationError, logVerificationSuccess } from "../_shared/verificationAuditlog.ts";
 import { recordAadhaarApiCallEvent } from "../_shared/aadhaarApiCallEvents.ts";
+import { decryptDocNumber, maskDocNumber, maskIdFieldsDeep } from "../_shared/docNumberCrypto.ts";
 
 // CORS headers setup
 const corsHeaders = {
@@ -294,7 +295,7 @@ async function requestAadharOtpWithFallback(
     // Secondary: Fallback to SurePare
     const surePareResponse = await callSurePareRequestOtpAPI(documentNumber);
     const surePareData = await surePareResponse.json();
-    console.log('data for the surepare',surePareData);
+    console.log('data for the surepare', maskIdFieldsDeep(surePareData));
     const surepareSuccess = !!(
       surePareData?.status_code === 200 &&
       surePareData?.success !== false
@@ -504,8 +505,8 @@ serve(async (req) => {
       hasOtp: !!otp,
       hasClientId: !!client_id,
       hasVerificationNotes: !!verification_notes,
-      documentNumber,
-      requestBody
+      // #974: never log the full Aadhaar number
+      documentNumber: maskDocNumber(documentNumber)
     });
     let currentProvider: 'quickekyc' | 'surepass' | 'unknown' = 'unknown';
     // Initialize Supabase client
@@ -657,7 +658,7 @@ serve(async (req) => {
           );
         }
         
-        console.log("Manual verification successful. Updated document:", updateData);
+        console.log("Manual verification successful. Updated document:", updateData?.[0]?.id);
         
         // Check if all documents are verified for this employee
         const { data: employeeDocs, error: docsError } = await supabase
@@ -814,17 +815,22 @@ serve(async (req) => {
       }
       
       try {
-        if (!documentNumber) {
+        const { data: doc } = await supabase
+          .from('employee_documents')
+          .select('employee_id, document_type_id, document_number')
+          .eq('id', documentId)
+          .single();
+
+        // #974: Aadhaar is stored encrypted; decrypt server-side only for the provider call.
+        // Falls back to the request body number for legacy callers / rows.
+        // Providers expect 12 digits; the stored value is formatted "1234 5678 9012".
+        const aadhaarNumber = ((await decryptDocNumber(doc?.document_number)) || documentNumber || '').replace(/\D/g, '');
+        if (!aadhaarNumber) {
           return new Response(
             JSON.stringify({ error: "Document number is required" }),
             { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
           );
         }
-        const { data: doc } = await supabase
-          .from('employee_documents')
-          .select('employee_id, document_type_id')
-          .eq('id', documentId)
-          .single();
 
         const employeeId = doc?.employee_id;
         const documentTypeId = doc?.document_type_id;
@@ -832,14 +838,14 @@ serve(async (req) => {
         // Call with fallback: QuickEKYC primary, SurePare secondary if status_code = 500
         const { response: apiResponse, data: rawData, api: usedApi } = await requestAadharOtpWithFallback(
           supabase,
-          documentNumber,
+          aadhaarNumber,
           employeeId,
           documentId,
           documentTypeId,
           requestGroupId
         );
         
-        console.log(`${usedApi === 'quickekyc' ? 'QuickEKYC' : 'SurePare'} API response:`, JSON.stringify(rawData));
+        console.log(`${usedApi === 'quickekyc' ? 'QuickEKYC' : 'SurePare'} API response:`, JSON.stringify(maskIdFieldsDeep(rawData)));
         currentProvider = usedApi === 'quickekyc' ? 'quickekyc' : 'surepass';
 
         // Normalize QuickEKYC response to Surepass format
@@ -904,7 +910,7 @@ serve(async (req) => {
             const logEntry = {
               timestamp: new Date().toISOString(),
               action: "request_aadhar_otp_failed",
-              response: rawData
+              response: maskIdFieldsDeep(rawData)
             };
             await supabase
               .from('employee_documents')
@@ -1010,11 +1016,14 @@ serve(async (req) => {
         // Call verify OTP using the integration specified by the 'api' key from first call
         const { response: apiResponse, data: rawData } = await verifyAadharOtpWithIntegration(otp, useApi, txnId, clientIdForVerification);
         
-        console.log(`${useApi === 'quickekyc' ? 'QuickEKYC' : 'SurePare'} API verification response:`, JSON.stringify(rawData));
+        console.log(`${useApi === 'quickekyc' ? 'QuickEKYC' : 'SurePare'} API verification response:`, JSON.stringify(maskIdFieldsDeep(rawData)));
         
         // Normalize QuickEKYC response to Surepass format
         const isQuickEKYCUsed = useApi === 'quickekyc';
-        const data = isQuickEKYCUsed ? normalizeQuickEKYCResponse(rawData, false) : rawData;
+        // #974: the Aadhaar number is masked before this response is persisted
+        // (api_response_data, docs log, audit log) or returned to the UI.
+        // The logic below only reads status, name, dob and address.
+        const data = maskIdFieldsDeep(isQuickEKYCUsed ? normalizeQuickEKYCResponse(rawData, false) : rawData);
         
         const verifyRequestGroupId = String(
           txnId ||
@@ -1183,7 +1192,7 @@ serve(async (req) => {
           }
           
           // Log the technical error for debugging
-          console.error("OTP verification failed:", rawData);
+          console.error("OTP verification failed:", maskIdFieldsDeep(rawData));
           
           // Check if error status_code exists (QuickEKYC error format)
           // If status_code exists and is not 200, don't show details popup

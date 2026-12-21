@@ -113,8 +113,8 @@ const ResourcePreviewDialog: React.FC<ResourcePreviewDialogProps> = ({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-3xl max-h-[90vh] flex flex-col p-0">
         <DialogHeader className="px-6 pt-6 pb-2 flex-shrink-0">
-          <DialogTitle>{resource.title}</DialogTitle>
-          <DialogDescription>
+          <DialogTitle className="line-clamp-2 break-words">{resource.title}</DialogTitle>
+          <DialogDescription className="line-clamp-4 break-words">
             {resource.description}
           </DialogDescription>
         </DialogHeader>

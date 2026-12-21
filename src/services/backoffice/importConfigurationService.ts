@@ -1,4 +1,5 @@
 import { supabase } from '@/integrations/supabase/client';
+import { validateContributingFactorTemplates, validateReportTypeTemplates } from './importConfigurationValidation';
 
 // School templates
 import schoolCategories from '@/data/import-templates/school/categories.json';
@@ -75,6 +76,14 @@ const TEMPLATES_BY_TYPE: Record<string, ClientTypeTemplates> = {
 };
 
 export async function runImportConfiguration(clientId: string) {
+  const validationErrors = [
+    ...validateContributingFactorTemplates(TEMPLATES_BY_TYPE),
+    ...validateReportTypeTemplates(TEMPLATES_BY_TYPE),
+  ];
+  if (validationErrors.length > 0) {
+    throw new Error(`Import template validation failed:\n${validationErrors.join('\n')}`);
+  }
+
   const { data, error } = await supabase.functions.invoke('import-configuration', {
     body: {
       client_id: clientId,

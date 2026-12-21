@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { supabase } from '@/integrations/supabase/client';
 import { Employee, VerificationDocument } from '@/types/employeeVerification';
 import { getBatchEmployeeSOPStatistics } from '@/services/sop/sopStatisticsService';
+import { maskDocumentNumber, maskDocumentNumberForType } from '@/lib/maskDocumentNumber';
 
 // Type for joined employee database rows (Supabase returns joined relations as nested objects)
 type EmployeeDbRow = Record<string, unknown> & {
@@ -27,7 +28,7 @@ const mapEmployeeRecords = (
       employeeId: record.id,
       documentTypeId: doc.document_type_id || '',
       documentTypeName: doc.document_type?.name || 'Unknown',
-      documentNumber: String(doc.document_number || ''),
+      documentNumber: maskDocumentNumberForType(doc.document_number as string, doc.document_type?.name), // #974
       documentImage: String(doc.document_url || ''),
       verificationStatus: (doc.verification_status as VerificationDocument['verificationStatus']) || 'pending',
       verificationMethod: 'manual' as const,
@@ -124,7 +125,7 @@ export const getAllEmployeesFromApi = async (clientId?: string | null, skipIfNoC
         employeeId: record.id as string,
         documentTypeId: String(doc.document_type_id || ''),
         documentTypeName: doc.document_type?.name || 'Unknown',
-        documentNumber: String(doc.document_number || ''),
+        documentNumber: maskDocumentNumberForType(doc.document_number as string, doc.document_type?.name), // #974
         documentImage: String(doc.document_url || ''),
         verificationStatus: (doc.verification_status as VerificationDocument['verificationStatus']) || 'pending',
         verificationMethod: 'manual' as const,
@@ -164,8 +165,8 @@ export const getAllEmployeesFromApi = async (clientId?: string | null, skipIfNoC
           residenceAddress: String(personalDetails.residence_address || '') || undefined,
         },
         professionalOtherDetails: {
-          aadharNo: String(otherDetails.aadhaar_number || '') || undefined,
-          panNo: String(otherDetails.pan_number || '') || undefined,
+          aadharNo: maskDocumentNumber(otherDetails.aadhaar_number as string) || undefined, // #974
+          panNo: maskDocumentNumber(otherDetails.pan_number as string) || undefined, // #974
           esiNo: String(otherDetails.esi_number || '') || undefined,
           pfNo: String(otherDetails.pf_number || '') || undefined,
           exitDate: String(otherDetails.exit_date || '') || undefined,
@@ -267,7 +268,7 @@ export const getActiveEmployeesFromApi = async (clientId?: string | null, skipIf
         employeeId: record.id as string,
         documentTypeId: String(doc.document_type_id || ''),
         documentTypeName: doc.document_type?.name || 'Unknown',
-        documentNumber: String(doc.document_number || ''),
+        documentNumber: maskDocumentNumberForType(doc.document_number as string, doc.document_type?.name), // #974
         documentImage: String(doc.document_url || ''),
         verificationStatus: (doc.verification_status as VerificationDocument['verificationStatus']) || 'pending',
         verificationMethod: 'manual' as const,
@@ -307,8 +308,8 @@ export const getActiveEmployeesFromApi = async (clientId?: string | null, skipIf
           residenceAddress: String(personalDetails.residence_address || '') || undefined,
         },
         professionalOtherDetails: {
-          aadharNo: String(otherDetails.aadhaar_number || '') || undefined,
-          panNo: String(otherDetails.pan_number || '') || undefined,
+          aadharNo: maskDocumentNumber(otherDetails.aadhaar_number as string) || undefined, // #974
+          panNo: maskDocumentNumber(otherDetails.pan_number as string) || undefined, // #974
           esiNo: String(otherDetails.esi_number || '') || undefined,
           pfNo: String(otherDetails.pf_number || '') || undefined,
           exitDate: String(otherDetails.exit_date || '') || undefined,
@@ -404,8 +405,8 @@ export const getEmployeeByIdFromApi = async (id: string, clientId?: string): Pro
         residenceAddress: String(personalDetails.residence_address || '') || undefined,
       },
       professionalOtherDetails: {
-        aadharNo: String(otherDetails.aadhaar_number || '') || undefined,
-        panNo: String(otherDetails.pan_number || '') || undefined,
+        aadharNo: maskDocumentNumber(otherDetails.aadhaar_number as string) || undefined, // #974
+        panNo: maskDocumentNumber(otherDetails.pan_number as string) || undefined, // #974
         esiNo: String(otherDetails.esi_number || '') || undefined,
         pfNo: String(otherDetails.pf_number || '') || undefined,
         exitDate: String(otherDetails.exit_date || '') || undefined,
@@ -492,8 +493,8 @@ export const getEmployeeByUserIdFromApi = async (userId: string, routePath?: str
         residenceAddress: String(personalDetails.residence_address || '') || undefined,
       },
       professionalOtherDetails: {
-        aadharNo: String(otherDetails.aadhaar_number || '') || undefined,
-        panNo: String(otherDetails.pan_number || '') || undefined,
+        aadharNo: maskDocumentNumber(otherDetails.aadhaar_number as string) || undefined, // #974
+        panNo: maskDocumentNumber(otherDetails.pan_number as string) || undefined, // #974
         esiNo: String(otherDetails.esi_number || '') || undefined,
         pfNo: String(otherDetails.pf_number || '') || undefined,
         exitDate: String(otherDetails.exit_date || '') || undefined,

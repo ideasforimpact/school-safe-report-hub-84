@@ -61,6 +61,25 @@ Deno.serve(async (req) => {
   }
 })
 
+// Legacy/stored category spellings that belong to a canonical filter tab.
+// e.g. global resources seeded as "guide" must appear under the "guidelines" tab.
+const CATEGORY_ALIASES: Record<string, string[]> = {
+  guidelines: ['guidelines', 'guideline', 'guide', 'guides'],
+  posters: ['posters', 'poster'],
+  forms: ['forms', 'form'],
+  policy: ['policy', 'policies'],
+}
+
+// Applies a case-insensitive category filter that also matches known aliases.
+// Accepts either the canonical key ("guidelines") or any of its aliases ("guide").
+function applyCategoryFilter(query: any, category: string) {
+  const key = category.toLowerCase()
+  const aliases = CATEGORY_ALIASES[key]
+    ?? Object.values(CATEGORY_ALIASES).find((group) => group.includes(key))
+  if (!aliases) return query.ilike('category', category)
+  return query.or(aliases.map((alias) => `category.ilike.${alias}`).join(','))
+}
+
 async function fetchResources(supabase: any, {
   client_id,
   search,
@@ -78,7 +97,9 @@ async function fetchResources(supabase: any, {
 }) {
   try {
     const resolvedOwnerType = owner_type || 'all'
-    const resolvedCategory = category && category !== 'all' ? category : null
+    const resolvedCategory = category && category.trim() && category.trim().toLowerCase() !== 'all'
+      ? category.trim()
+      : null
 
     console.log(
       `Fetching EduSafe resources for client: ${client_id}, search: ${search || 'none'}, category: ${resolvedCategory || 'all'}, owner_type: ${resolvedOwnerType}, page: ${page || 1}, limit: ${limit || 10}`
@@ -116,7 +137,9 @@ async function fetchResources(supabase: any, {
         .eq('client_id', client_id)
 
       if (resolvedCategory) {
-        orgQuery = orgQuery.eq('category', resolvedCategory)
+        // Case/whitespace-insensitive match — legacy rows may have inconsistent
+        // category casing that an exact `.eq()` would silently miss.
+        orgQuery = applyCategoryFilter(orgQuery, resolvedCategory)
       }
 
       // Search (title/description/category/tags) is applied once, below, after
@@ -139,7 +162,7 @@ async function fetchResources(supabase: any, {
         .eq('client_type_id', clientData.client_type_id)
 
       if (resolvedCategory) {
-        globalQuery = globalQuery.eq('category', resolvedCategory)
+        globalQuery = applyCategoryFilter(globalQuery, resolvedCategory)
       }
 
       // Search is applied once, below, after merging with org resources.

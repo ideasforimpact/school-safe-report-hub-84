@@ -25,11 +25,14 @@ import { ConfirmationDialog } from '@/components/ui/confirmation-dialog';
 import { incidentReferenceService, IncidentReferenceCheck } from '@/services/incident/incidentReferenceService';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { useRealTimeSubHook } from '@/hooks/useRealTimeSubHook';
+import { CONTRIBUTING_FACTOR_NAME_MAX_LENGTH } from '@/components/constants';
 
-// Validation function for contributing factor names (no special characters, max 25 chars)
+const contributingFactorNameErrorMessage = `Name must be ${CONTRIBUTING_FACTOR_NAME_MAX_LENGTH} characters or fewer`;
+
+// Validation function for contributing factor names (max length enforced; any character allowed)
 const isValidContributingFactorName = (name: string) => {
-  const contributingFactorNameRegex = /^[a-zA-Z0-9\s]{1,25}$/;
-  return contributingFactorNameRegex.test(name);
+  const trimmed = name.trim();
+  return trimmed.length > 0 && trimmed.length <= CONTRIBUTING_FACTOR_NAME_MAX_LENGTH;
 };
 
 interface ContributingFactorTabProps {
@@ -153,7 +156,7 @@ export const ContributingFactorTab: React.FC<ContributingFactorTabProps> = ({
     }
 
     if (!isValidContributingFactorName(currentName.trim())) {
-      setError('Name must be alphanumeric with spaces only, maximum 25 characters');
+      setError(contributingFactorNameErrorMessage);
       return;
     }
 
@@ -200,7 +203,7 @@ export const ContributingFactorTab: React.FC<ContributingFactorTabProps> = ({
     }
 
     if (!isValidContributingFactorName(currentName.trim())) {
-      setError('Name must be alphanumeric with spaces only, maximum 25 characters');
+      setError(contributingFactorNameErrorMessage);
       return;
     }
 
@@ -530,11 +533,11 @@ export const ContributingFactorTab: React.FC<ContributingFactorTabProps> = ({
                     setError(null);
                   }
                 }}
-                maxLength={25}
+                maxLength={CONTRIBUTING_FACTOR_NAME_MAX_LENGTH}
                 required
               />
               {currentName && !isValidContributingFactorName(currentName) && (
-                <p className="text-xs text-red-500 mt-1">Name must be alphanumeric with spaces only, maximum 25 characters</p>
+                <p className="text-xs text-red-500 mt-1">{contributingFactorNameErrorMessage}</p>
               )}
             </div>
             <div className="space-y-2">
@@ -631,11 +634,11 @@ export const ContributingFactorTab: React.FC<ContributingFactorTabProps> = ({
                     setError(null);
                   }
                 }}
-                maxLength={25}
+                maxLength={CONTRIBUTING_FACTOR_NAME_MAX_LENGTH}
                 required
               />
               {currentName && !isValidContributingFactorName(currentName) && (
-                <p className="text-xs text-red-500 mt-1">Name must be alphanumeric with spaces only, maximum 25 characters</p>
+                <p className="text-xs text-red-500 mt-1">{contributingFactorNameErrorMessage}</p>
               )}
             </div>
             <div className="space-y-2">

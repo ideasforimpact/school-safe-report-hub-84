@@ -89,6 +89,28 @@ async function handle(body: any): Promise<Response> {
       { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
     );
   }
+  const { error: attemptError } = await supabaseClient
+    .from("assessment_attempts")
+    .insert({
+      assessment_id: assessment.id,
+      client_id,
+      assigned_to,
+      assigned_by: created_by,
+      is_current: true,
+      status: "New",
+      answers: [],
+    });
+
+  if (attemptError) {
+    console.error("Failed to create initial assessment attempt:", attemptError);
+    // Without an attempt row the assessment is unusable (nothing to answer into,
+    // nothing for the "get" endpoint to join against), so don't leave it behind.
+    await supabaseClient.from("assessments").delete().eq("id", assessment.id);
+    return new Response(
+      JSON.stringify({ error: attemptError.message }),
+      { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+    );
+  }
 
   if (assigned_to !== created_by && assignee?.email) {
     queueAssessmentAssignedNotification(assessment, assignee, base_url)

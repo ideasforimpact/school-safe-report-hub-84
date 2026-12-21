@@ -27,7 +27,8 @@ export const processEmployeeData = async (rawData: RawEmployeeData[], clientId?:
     updatedCount: 0
   };
 
-  console.log("Processing employee data:", rawData);
+  // #974: rows carry full Aadhaar/PAN numbers, so log only the count
+  console.log("Processing employee data:", rawData?.length, "rows");
   console.log("Using clientId:", clientId); // Log clientId for debugging
   
   try {
@@ -217,9 +218,8 @@ export const processEmployeeData = async (rawData: RawEmployeeData[], clientId?:
       updateExisting: true  // Flag to ensure we update existing employees
     };
     
-    // Log the request body as a string to verify its content
-    console.log("Request payload:", requestBody);
-    console.log("Request payload stringified:", JSON.stringify(requestBody));
+    // #974: payload carries full Aadhaar/PAN numbers, so don't log it
+    console.log("Request payload:", { operation: requestBody.operation, employees: requestBody.employees?.length });
     
     // Use Supabase functions invoke method instead of direct fetch
     // This automatically handles authentication

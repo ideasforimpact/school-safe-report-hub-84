@@ -1,6 +1,7 @@
 
 import { supabase } from '@/integrations/supabase/client';
 import { Employee } from '@/types/employeeVerification';
+import { isNumberOnlyGovIdType, maskDocumentNumberForType, maskIdFieldsDeep } from '@/lib/maskDocumentNumber';
 
 export interface BackofficeClient {
   id: string;
@@ -243,7 +244,7 @@ export const backofficeEmployeeService = {
             employeeId: doc.employee_id,
             documentTypeId: doc.document_type_id || '',
             documentTypeName: doc.document_type?.name || 'Unknown',
-            documentNumber: doc.document_number || '',
+            documentNumber: maskDocumentNumberForType(doc.document_number as string, doc.document_type?.name), // #974
             documentImage: documentUrl,
             // Pass-through files array for backoffice Files dialog
             documents_files: Array.isArray(doc.documents_files) ? doc.documents_files : [],
@@ -257,12 +258,15 @@ export const backofficeEmployeeService = {
             verificationDate: undefined,
             verificationNotes: '',
             verificationMethod: 'manual' as const,
-            employee_docs_log: Array.isArray(doc.employee_docs_log) ? doc.employee_docs_log as Array<{
-              timestamp: string;
-              action: string;
-              response: unknown;
-              notes?: string;
-            }> : [],
+            // #974: older provider responses may still contain the full ID number
+            employee_docs_log: Array.isArray(doc.employee_docs_log)
+              ? (isNumberOnlyGovIdType(doc.document_type?.name) ? maskIdFieldsDeep(doc.employee_docs_log) : doc.employee_docs_log) as Array<{
+                  timestamp: string;
+                  action: string;
+                  response: unknown;
+                  notes?: string;
+                }>
+              : [],
             params: typeof doc.params === 'object' && doc.params !== null ? doc.params as { [key: string]: unknown; DOB?: string; } : {},
             cronActivate: doc.cron_activate || false,
             cronActivatedDate: doc.cron_activated_date || undefined,

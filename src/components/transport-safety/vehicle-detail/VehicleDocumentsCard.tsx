@@ -6,6 +6,7 @@ import DocumentStatusBadge from '@/components/transport-safety/DocumentStatusBad
 import { Vehicle } from '@/types/transportSafety';
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
+import { formatDate } from '@/lib/Dateformat';
 import { 
   getDocumentStatus, 
   getDocumentStatusColor
@@ -68,16 +69,6 @@ const VehicleDocumentsCard: React.FC<VehicleDocumentsCardProps> = ({ vehicle }) 
     }
   };
   
-  // Format date in a user-friendly way
-  const formatDate = (dateStr: Date | null | undefined): string => {
-    if (!dateStr) return 'Not Available';
-    
-    try {
-      return new Date(dateStr).toLocaleDateString();
-    } catch (e) {
-      return 'Invalid Date';
-    }
-  };
   const latestSuccessLog = React.useMemo(() => {
     const logs = vehicleChallans?.challan_history_log;
     if (!logs || typeof logs !== 'object') return null;
@@ -143,7 +134,7 @@ const VehicleDocumentsCard: React.FC<VehicleDocumentsCardProps> = ({ vehicle }) 
               )}
             >
               {getDocumentIcon(insuranceStatus.status)}
-              <span>Expires: {hasVerificationData ? formatDate(insuranceStatus.expiryDate) : 'Not Available'}</span>
+              <span>Expires: {hasVerificationData && insuranceStatus.expiryDate ? formatDate(insuranceStatus.expiryDate) : 'Not Available'}</span>
             </Badge>
           </div>
           
@@ -159,7 +150,7 @@ const VehicleDocumentsCard: React.FC<VehicleDocumentsCardProps> = ({ vehicle }) 
               )}
             >
               {getDocumentIcon(fcStatus.status)}
-              <span>Expires: {hasVerificationData ? formatDate(fcStatus.expiryDate) : 'Not Available'}</span>
+              <span>Expires: {hasVerificationData && fcStatus.expiryDate ? formatDate(fcStatus.expiryDate) : 'Not Available'}</span>
             </Badge>
           </div>
           
@@ -178,7 +169,7 @@ const VehicleDocumentsCard: React.FC<VehicleDocumentsCardProps> = ({ vehicle }) 
               <span>
                 {pollutionStatus.status === 'not_applicable'
                   ? 'Not Applicable'
-                  : `Expires: ${hasVerificationData ? formatDate(pollutionStatus.expiryDate) : 'Not Available'}`}
+                  : `Expires: ${hasVerificationData && pollutionStatus.expiryDate ? formatDate(pollutionStatus.expiryDate) : 'Not Available'}`}
               </span>
             </Badge>
           </div>
@@ -215,7 +206,7 @@ const VehicleDocumentsCard: React.FC<VehicleDocumentsCardProps> = ({ vehicle }) 
                   {document.type.charAt(0).toUpperCase() + document.type.slice(1)}
                 </div>
                 <div className="text-sm text-gray-500 text-left">
-                  Expires: {new Date(document.expiryDate).toLocaleDateString()}
+                  Expires: {document.expiryDate ? formatDate(document.expiryDate) : 'Not Available'}
                 </div>
               </div>
               <DocumentStatusBadge status={document.status} />

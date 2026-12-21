@@ -1,5 +1,6 @@
 import { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.43.1";
 import { recordEmployeeVerificationApiCall } from "./employeeVerificationApiCalls.ts";
+import { maskIdFieldsDeep } from "./docNumberCrypto.ts";
 
 type AadhaarOperation = "generate_otp" | "verify_otp" | "digilocker_initialize" | "digilocker_download";
 type AadhaarProvider = "quickekyc" | "surepass";
@@ -131,7 +132,8 @@ export async function recordAadhaarApiCallEvent(input: RecordAadhaarApiCallEvent
       success: operationSuccess,
       failed: operationFailed,
     },
-    api_response: apiResponse ?? null,
+    // #974: mask Aadhaar number before persisting the raw provider response
+    api_response: apiResponse ? maskIdFieldsDeep(apiResponse) : null,
     created_at: new Date().toISOString(),
   });
 }

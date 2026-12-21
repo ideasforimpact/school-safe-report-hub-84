@@ -1,30 +1,34 @@
 
 import React from 'react';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { ResourceCategory } from '@/types/eduSafeTypes';
+import { ResourceCategory, RESOURCE_CATEGORIES } from '@/types/eduSafeTypes';
 
 interface CategoryFilterProps {
   selectedCategory: ResourceCategory | 'all';
   onSelectCategory: (category: ResourceCategory | 'all') => void;
 }
 
-const categories: Array<ResourceCategory | 'all'> = ['all', 'posters', 'policy', 'guidelines', 'forms', 'other'];
+// Derived from RESOURCE_CATEGORIES so every category available in the
+// Upload Resource form also appears here, including any added later.
+const categories: Array<{ value: ResourceCategory | 'all'; label: string }> = [
+  { value: 'all', label: 'All' },
+  ...RESOURCE_CATEGORIES,
+];
 
 const CategoryFilter: React.FC<CategoryFilterProps> = ({ selectedCategory, onSelectCategory }) => {
   return (
-    <Tabs 
-      value={selectedCategory} 
+    <Tabs
+      value={selectedCategory}
       onValueChange={(value) => onSelectCategory(value as ResourceCategory | 'all')}
       className="w-full"
     >
-      <TabsList className="grid grid-cols-3 md:grid-cols-6 w-full">
-        {categories.map((category) => (
-          <TabsTrigger 
-            key={category} 
-            value={category}
-            className="capitalize"
+      <TabsList className="grid grid-cols-3 md:grid-cols-7 w-full">
+        {categories.map(({ value, label }) => (
+          <TabsTrigger
+            key={value}
+            value={value}
           >
-            {category}
+            {label}
           </TabsTrigger>
         ))}
       </TabsList>

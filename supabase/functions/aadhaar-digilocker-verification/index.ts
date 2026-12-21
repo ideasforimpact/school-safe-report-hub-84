@@ -3,6 +3,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { getSupabaseUrl, getSupabaseAnonKey } from '../_shared/env.ts'
 import { logVerificationError, logVerificationSuccess } from '../_shared/verificationAuditlog.ts'
 import { recordAadhaarApiCallEvent } from '../_shared/aadhaarApiCallEvents.ts'
+import { decryptDocNumber, maskDocNumber, maskIdFieldsDeep } from '../_shared/docNumberCrypto.ts'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -73,7 +74,8 @@ async function getDocumentContext(supabaseClient: any, documentId: string): Prom
   return {
     employeeId: document?.employee_id ?? null,
     documentTypeId: document?.document_type_id ?? null,
-    documentNumber: document?.document_number ?? null,
+    // #974: only used for the audit log, so keep just the masked (last 4) form
+    documentNumber: maskDocNumber(await decryptDocNumber(document?.document_number ?? null)),
   }
 }
 
@@ -170,7 +172,8 @@ async function handleInitialize(payload: any, supabaseClient: any) {
       throw new Error(`DigiLocker initialize returned a non-JSON response (status ${response.status})`)
     }
 
-    const data = await response.json()
+    // #974: any Aadhaar number in the DigiLocker response is masked before persisting/returning
+    const data = maskIdFieldsDeep(await response.json())
 
     if (!data.success) {
       throw new Error(data.message || 'Failed to initialize DigiLocker verification')
@@ -254,7 +257,8 @@ async function handleDownloadAadhaar(payload: any, supabaseClient: any) {
       throw new Error(`DigiLocker download-aadhaar returned a non-JSON response (status ${response.status})`)
     }
 
-    const data = await response.json()
+    // #974: any Aadhaar number in the DigiLocker response is masked before persisting/returning
+    const data = maskIdFieldsDeep(await response.json())
 
     if (!data.success) {
       throw new Error(data.message || 'Failed to download Aadhaar data from DigiLocker')

@@ -874,7 +874,12 @@ const PeopleInvolvedSection: React.FC<PeopleInvolvedSectionProps> = ({
           <input
             type="text"
             value={person.name}
-            onChange={(e) => onPersonChange(index, 'name', e.target.value)}
+            onChange={(e) => {
+              const value = person.role === 'Other'
+                ? e.target.value.replace(/[^a-zA-Z\s]/g, '')
+                : e.target.value;
+              onPersonChange(index, 'name', value);
+            }}
             className={`w-full p-2 border rounded-md text-sm ${hasError ? 'border-red-500' : ''}`}
             placeholder="Full name"
           />

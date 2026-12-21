@@ -76,16 +76,22 @@ export interface DatePickerWithRangeProps {
   date: DateRange | undefined;
   onChange: (date: DateRange | undefined) => void;
   className?: string;
+  /** Controlled open state for the popover — omit to let it manage its own
+   * (the default, unchanged behavior for existing callers). */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }
 
 export function DatePickerWithRange({
   date,
   onChange,
   className,
+  open,
+  onOpenChange,
 }: DatePickerWithRangeProps) {
   return (
     <div className={cn("grid gap-2", className)}>
-      <Popover>
+      <Popover open={open} onOpenChange={onOpenChange}>
         <PopoverTrigger asChild>
           <Button
             variant={"outline"}

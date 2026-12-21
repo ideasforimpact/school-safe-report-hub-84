@@ -80,6 +80,12 @@ interface PersonName {
   last_name: string;
 }
 
+interface CurrentAttempt {
+  answers: unknown;
+  score: number | null;
+  is_reworked?: boolean;
+}
+
 interface AssessmentRow {
   id: string;
   assessment_id: string;
@@ -90,13 +96,12 @@ interface AssessmentRow {
   assigned_to: string;
   template_id: string;
   created_at: string;
-  score: number | null;
-  answers: unknown;
   client_id: string;
-  is_reworked?: boolean;
   creator: PersonName | null;
   assignee: PersonName | null;
   template: { questions: unknown } | null;
+  // Submission content (answers/score/is_reworked) lives on the current attempt
+  current_attempt: CurrentAttempt | CurrentAttempt[] | null;
 }
 
 interface ListResponse {
@@ -144,13 +149,15 @@ async function handleList(body: RequestBody): Promise<Response> {
       .from("assessments")
       .select(
         `id,assessment_id,name,status,target_completion_date,created_by,assigned_to,` +
-        `template_id,created_at,score,answers,client_id,is_reworked,` +
+        `template_id,created_at,client_id,` +
         `creator:employees!assessments_created_by_fkey(first_name,last_name),` +
         `assignee:employees!assessments_assigned_to_fkey(first_name,last_name),` +
-        `template:assessment_templates(questions)`,
+        `template:assessment_templates(questions),` +
+        `current_attempt:assessment_attempts!inner(answers,score,is_reworked)`,
         { count: 'exact' }
       )
-      .eq("client_id", client_id);
+      .eq("client_id", client_id)
+      .eq("current_attempt.is_current", true);
 
   const applyFilters = (q: ReturnType<typeof buildBaseQuery>) => {
     if (!is_admin && employee_id) {
@@ -201,15 +208,23 @@ async function handleList(body: RequestBody): Promise<Response> {
 
   const totalCount = count ?? 0;
   const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
-  const assessments = (data || []).map((a: AssessmentRow) => ({
-    ...a,
-    answers: Array.isArray(a.answers) ? a.answers : [],
-    creator_name: a.creator ? `${a.creator.first_name} ${a.creator.last_name}` : 'Unknown',
-    assignee_name: a.assignee ? `${a.assignee.first_name} ${a.assignee.last_name}` : 'Unassigned',
-    template: a.template
-      ? { questions: Array.isArray(a.template.questions) ? a.template.questions : [] }
-      : undefined,
-  }));
+  const assessments = (data || []).map((a: AssessmentRow) => {
+    // PostgREST embeds a to-many relation as an array even though the partial
+    // unique index guarantees at most one is_current row per assessment.
+    const currentAttempt = Array.isArray(a.current_attempt) ? a.current_attempt[0] : a.current_attempt;
+    const { current_attempt, ...rest } = a;
+    return {
+      ...rest,
+      answers: Array.isArray(currentAttempt?.answers) ? currentAttempt.answers : [],
+      score: currentAttempt?.score ?? null,
+      is_reworked: currentAttempt?.is_reworked ?? false,
+      creator_name: a.creator ? `${a.creator.first_name} ${a.creator.last_name}` : 'Unknown',
+      assignee_name: a.assignee ? `${a.assignee.first_name} ${a.assignee.last_name}` : 'Unassigned',
+      template: a.template
+        ? { questions: Array.isArray(a.template.questions) ? a.template.questions : [] }
+        : undefined,
+    };
+  });
 
   const response: ListResponse = { assessments, totalCount, page, pageSize: PAGE_SIZE, totalPages };
 
@@ -279,16 +294,20 @@ async function handleGet(body: RequestBody): Promise<Response> {
   const { data, error } = await supabaseClient
     .from("assessments")
     .select(
-      `id,assessment_id,name,status,target_completion_date,created_at,score,answers,` +
-      `completed_on,closure_comments,closure_attachment,is_reworked,rework_comments,rework_attachments,` +
-      `submit_comment,submit_attachment,created_by,assigned_to,template_id,` +
+      `id,assessment_id,name,status,target_completion_date,created_at,` +
+      `created_by,assigned_to,template_id,` +
       `creator:employees!assessments_created_by_fkey(first_name,last_name),` +
       `assignee:employees!assessments_assigned_to_fkey(first_name,last_name),` +
-      `completed_by_employee:employees!assessments_completed_by_fkey(first_name,last_name),` +
-      `template:assessment_templates(id,title,description,questions,client_id)`
+      `template:assessment_templates(id,title,description,questions,client_id),` +
+      `current_attempt:assessment_attempts!inner(` +
+        `score,answers,completed_on,closure_comments,closure_attachment,` +
+        `is_reworked,rework_comments,rework_attachments,submit_comment,submit_attachment,` +
+        `completed_by,completed_by_employee:employees!assessment_attempts_completed_by_fkey(first_name,last_name)` +
+      `)`
     )
     .eq("assessment_id", assessment_id)
     .eq("client_id", client_id)
+    .eq("current_attempt.is_current", true)
     .single();
 
   if (error) {
@@ -298,8 +317,13 @@ async function handleGet(body: RequestBody): Promise<Response> {
     );
   }
 
+  const rawAttempt = (data as { current_attempt?: unknown }).current_attempt;
+  const currentAttempt = Array.isArray(rawAttempt) ? rawAttempt[0] : rawAttempt;
+  const { current_attempt, ...assessmentRest } = data as Record<string, unknown>;
+  const assessment = { ...assessmentRest, ...(currentAttempt as Record<string, unknown> | undefined) };
+
   return new Response(
-    JSON.stringify({ assessment: data }),
+    JSON.stringify({ assessment }),
     { headers: { ...corsHeaders, "Content-Type": "application/json" } }
   );
 }

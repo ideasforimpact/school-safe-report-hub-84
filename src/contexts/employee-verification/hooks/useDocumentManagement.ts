@@ -147,21 +147,34 @@ export const useDocumentManagement = (updateEmployeeStatus: (employeeId: string,
       return;
     }
 
-    if (!document.documentImage) {
+    // #974: Aadhaar, PAN, Passport and Voter ID are number-only (no file upload).
+    // The server encrypts the number and still requires a file for all other types.
+    const isNumberOnlyUpload = !document.documentImage && !!document.documentNumber;
+
+    if (!document.documentImage && !isNumberOnlyUpload) {
       toast.error('Document image is required');
       return;
     }
 
     try {
       // Use unified edge function for fast single-file upload
-      if (document.documentImage.startsWith('data:')) {
+      if (isNumberOnlyUpload || document.documentImage.startsWith('data:')) {
         console.log('Using unified edge function for document upload...');
         
-        // Extract file info from base64
-        const base64Data = document.documentImage;
-        const mimeType = base64Data.split(':')[1].split(';')[0];
-        const fileExtension = mimeType.includes('pdf') ? 'pdf' : 'jpg';
-        const fileName = `document-${Date.now()}.${fileExtension}`;
+        let documentFile: { name: string; type: string; size: number; base64: string } | undefined;
+        if (!isNumberOnlyUpload) {
+          // Extract file info from base64
+          const base64Data = document.documentImage;
+          const mimeType = base64Data.split(':')[1].split(';')[0];
+          const fileExtension = mimeType.includes('pdf') ? 'pdf' : 'jpg';
+          const fileName = `document-${Date.now()}.${fileExtension}`;
+          documentFile = {
+            name: fileName,
+            type: mimeType,
+            size: Math.round((base64Data.length * 3) / 4), // Approximate size
+            base64: base64Data
+          };
+        }
 
         const { data, error } = await supabase.functions.invoke('unified-document-upload', {
           body: {
@@ -169,12 +182,7 @@ export const useDocumentManagement = (updateEmployeeStatus: (employeeId: string,
             clientId: clientId,
             documentTypeId: document.documentTypeId,
             documentNumber: document.documentNumber,
-            documentFile: {
-              name: fileName,
-              type: mimeType,
-              size: Math.round((base64Data.length * 3) / 4), // Approximate size
-              base64: base64Data
-            },
+            documentFile,
             params: document.params || {}
           }
         });
@@ -190,7 +198,7 @@ export const useDocumentManagement = (updateEmployeeStatus: (employeeId: string,
           documentTypeId: data.document.documentTypeId,
           documentTypeName: data.document.documentTypeName,
           documentNumber: data.document.documentNumber || '',
-          documentImage: data.document.documentImage, // Already has full URL
+          documentImage: data.document.documentImage || '', // Already has full URL (empty for #974 number-only gov IDs)
           verificationStatus: data.document.verificationStatus as 'verified' | 'failed' | 'pending',
           documentStatusId: data.document.documentStatusId,
           documentStatusName: data.document.documentStatusName,

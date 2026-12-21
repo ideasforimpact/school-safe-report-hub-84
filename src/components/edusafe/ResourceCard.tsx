@@ -44,9 +44,9 @@ const ResourceCard: React.FC<ResourceCardProps> = ({ resource }) => {
   
   // Check if the user can edit/delete the resource
   // Global Resources cannot be edited/deleted by regular users (only by backoffice)
-  const canModify = (hasEduResourcesAdmin || 
+  const canModify = (hasEduResourcesAdmin ||
                    (resource.ownerType === 'school' && resource.uploaderId === user?.id)) &&
-                   resource.resourceType !== 'Global Resource';
+                   resource.ownerType !== 'saas';
   
   const handleDownload = async (e: React.MouseEvent) => {
     e.preventDefault();
@@ -89,9 +89,19 @@ const ResourceCard: React.FC<ResourceCardProps> = ({ resource }) => {
   }
   const getEmployeeTypeDisplay = (type?: string) => {
     if (!type) return 'Not Specified';
-    
+
     return type.charAt(0).toUpperCase()  + type.slice(1);;
   };
+
+  // `resourceType` is set server-side per fetch path; fall back to `ownerType`
+  // (also server-set, but a simpler field) so the badge still shows correctly
+  // if `resourceType` ever comes back missing on a given account/response.
+  const ownerBadgeLabel = resource.resourceType
+    || (resource.ownerType === 'saas'
+      ? 'Global Resource'
+      : resource.ownerType === 'school'
+        ? 'Organisational Resource'
+        : undefined);
 
 
   return (
@@ -152,16 +162,18 @@ const ResourceCard: React.FC<ResourceCardProps> = ({ resource }) => {
               {getEmployeeTypeDisplay(resource.category)}
             </Badge>
             
-            <Badge 
-              variant="outline" 
-              className={
-                resource.resourceType === 'Global Resource' 
-                  ? "bg-purple-50 text-purple-700 text-xs" 
-                  : "bg-green-50 text-green-700 text-xs"
-              }
-            >
-              {resource.resourceType}
-            </Badge>
+            {ownerBadgeLabel && (
+              <Badge
+                variant="outline"
+                className={
+                  ownerBadgeLabel === 'Global Resource'
+                    ? "bg-purple-50 text-purple-700 text-xs"
+                    : "bg-green-50 text-green-700 text-xs"
+                }
+              >
+                {ownerBadgeLabel}
+              </Badge>
+            )}
           </div>
         </div>
       </CardContent>

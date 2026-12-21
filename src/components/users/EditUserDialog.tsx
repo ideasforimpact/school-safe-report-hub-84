@@ -32,6 +32,7 @@ import { getProfileDocumentSignedUrl } from '@/services/employee/employeeProfile
 import { fileToBase64 } from '@/utils/fileToBase64';
 import { EmployeeUser } from '@/pages/UserManagement';
 import { capitalizeWords } from '@/lib/formatUtils';
+import { isMaskedDocumentNumber } from '@/lib/maskDocumentNumber';
 
 type EditUserFormData = {
   firstName: string;
@@ -546,7 +547,20 @@ const EditUserDialog = ({
     return /^[6-9]\d{9}$/.test(phone);
   };
 
+  // #974: Aadhaar/PAN arrive masked (XXXX1234). Leaving the masked value untouched keeps
+  // the stored number; typing replaces it with a fresh value.
+  const getEditedIdValue = (previous: string, typed: string) => {
+    if (!isMaskedDocumentNumber(previous)) return typed;
+    // Typing at the end of the masked value: keep only what was added
+    if (typed.startsWith(previous)) return typed.slice(previous.length);
+    // Backspace/delete on the masked value: clear it
+    if (previous.startsWith(typed)) return '';
+    // Select-all + type or paste: use the new value as entered (PAN may contain "X")
+    return typed;
+  };
+
   const formatAadhaarNumber = (value: string) => {
+    if (isMaskedDocumentNumber(value)) return value;
     const digits = value.replace(/\D/g, '').slice(0, 12);
     return digits.replace(/(\d{4})(?=\d)/g, '$1 ').trim();
   };
@@ -570,11 +584,11 @@ const EditUserDialog = ({
 
     return {
       aadharNo:
-        aadharNo && !/^\d{12}$/.test(aadharNo)
+        aadharNo && !isMaskedDocumentNumber(aadharNo) && !/^\d{12}$/.test(aadharNo)
           ? 'Aadhaar number must be exactly 12 digits'
           : '',
       panNo:
-        panNo && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(panNo)
+        panNo && !isMaskedDocumentNumber(panNo) && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(panNo)
           ? 'PAN must be in format FTEPB4343S'
           : '',
       esiNo:
@@ -1630,7 +1644,7 @@ const EditUserDialog = ({
                                 ...formData,
                                 professionalOtherDetails: {
                                   ...professionalOtherDetails,
-                                  aadharNo: e.target.value.replace(/\D/g, '').slice(0, 12)
+                                  aadharNo: getEditedIdValue(professionalOtherDetails.aadharNo || '', e.target.value).replace(/\D/g, '').slice(0, 12)
                                 }
                               })}
                               inputMode="numeric"
@@ -1648,7 +1662,7 @@ const EditUserDialog = ({
                                 ...formData,
                                 professionalOtherDetails: {
                                   ...professionalOtherDetails,
-                                  panNo: e.target.value.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 10)
+                                  panNo: getEditedIdValue(professionalOtherDetails.panNo || '', e.target.value).replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 10)
                                 }
                               })}
                               placeholder="Enter PAN number"

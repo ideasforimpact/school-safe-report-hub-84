@@ -55,6 +55,22 @@ serve(async (req) => {
   }
 });
 
+async function getParentAssessment(
+  assessmentIdOrUuid: string | number,
+  client_id: string
+): Promise<{ id: string; assigned_to: string } | null> {
+  const isUuid = typeof assessmentIdOrUuid === "string" && assessmentIdOrUuid.includes("-");
+  const query = supabaseClient
+    .from("assessments")
+    .select("id, assigned_to")
+    .eq(isUuid ? "id" : "assessment_id", assessmentIdOrUuid)
+    .eq("client_id", client_id)
+    .maybeSingle();
+
+  const { data } = await query;
+  return data ?? null;
+}
+
 // ─── draft ───────────────────────────────────────────────────────────────────
 
 async function handleDraft(body: any): Promise<Response> {
@@ -67,8 +83,18 @@ async function handleDraft(body: any): Promise<Response> {
     );
   }
 
+  const parent = await getParentAssessment(assessment_id, client_id);
+  if (!parent) {
+    return new Response(
+      JSON.stringify({ error: "Assessment not found" }),
+      { status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+    );
+  }
+
+  // Submission content lives on the current attempt row, never directly on
+  // assessments - see assessment_attempts migration for why.
   const { data, error } = await supabaseClient
-    .from("assessments")
+    .from("assessment_attempts")
     .update({
       status,
       answers,
@@ -76,8 +102,8 @@ async function handleDraft(body: any): Promise<Response> {
       submit_attachment: submit_attachment ?? null,
       updated_at: new Date().toISOString(),
     })
-    .eq("assessment_id", assessment_id)
-    .eq("client_id", client_id)
+    .eq("assessment_id", parent.id)
+    .eq("is_current", true)
     .select()
     .single();
 
@@ -88,8 +114,15 @@ async function handleDraft(body: any): Promise<Response> {
     );
   }
 
+  // Mirror status onto assessments so list filters/RLS/realtime keep working
+  // without needing to join assessment_attempts for that field.
+  await supabaseClient
+    .from("assessments")
+    .update({ status, updated_at: new Date().toISOString() })
+    .eq("id", parent.id);
+
   return new Response(
-    JSON.stringify({ assessment: data }),
+    JSON.stringify({ assessment: { ...parent, ...data } }),
     { headers: { ...corsHeaders, "Content-Type": "application/json" } }
   );
 }
@@ -107,8 +140,16 @@ async function handleSubmit(body: any): Promise<Response> {
     );
   }
 
+  const parent = await getParentAssessment(assessment_id, client_id);
+  if (!parent) {
+    return new Response(
+      JSON.stringify({ error: "Assessment not found" }),
+      { status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+    );
+  }
+
   const { error } = await supabaseClient
-    .from("assessments")
+    .from("assessment_attempts")
     .update({
       status: "Submitted",
       is_reworked: false,
@@ -118,8 +159,8 @@ async function handleSubmit(body: any): Promise<Response> {
       submit_attachment: submit_attachment ?? null,
       updated_at: new Date().toISOString(),
     })
-    .eq("assessment_id", assessment_id)
-    .eq("client_id", client_id);
+    .eq("assessment_id", parent.id)
+    .eq("is_current", true);
 
   if (error) {
     return new Response(
@@ -127,6 +168,11 @@ async function handleSubmit(body: any): Promise<Response> {
       { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
     );
   }
+
+  await supabaseClient
+    .from("assessments")
+    .update({ status: "Submitted", updated_at: new Date().toISOString() })
+    .eq("id", parent.id);
 
   if (assessment_info?.created_by && performed_by) {
     queueSubmittedNotification(assessment_info, performed_by, client_id, base_url)
@@ -152,8 +198,16 @@ async function handleComplete(body: any): Promise<Response> {
     );
   }
 
+  const parentCheck = await getParentAssessment(id, client_id);
+  if (!parentCheck) {
+    return new Response(
+      JSON.stringify({ error: "Assessment not found" }),
+      { status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+    );
+  }
+
   const { error } = await supabaseClient
-    .from("assessments")
+    .from("assessment_attempts")
     .update({
       status: "Completed",
       completed_by: completed_by || null,
@@ -162,8 +216,8 @@ async function handleComplete(body: any): Promise<Response> {
       closure_attachment: closure_attachment ?? null,
       updated_at: new Date().toISOString(),
     })
-    .eq("id", id)
-    .eq("client_id", client_id);
+    .eq("assessment_id", id)
+    .eq("is_current", true);
 
   if (error) {
     return new Response(
@@ -171,6 +225,12 @@ async function handleComplete(body: any): Promise<Response> {
       { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
     );
   }
+
+  await supabaseClient
+    .from("assessments")
+    .update({ status: "Completed", updated_at: new Date().toISOString() })
+    .eq("id", id)
+    .eq("client_id", client_id);
 
   if (assessment_info?.assigned_to && performed_by) {
     queueCompletedNotification(id, assessment_info, performed_by, client_id, base_url)
@@ -196,8 +256,16 @@ async function handleRework(body: any): Promise<Response> {
     );
   }
 
+  const parentCheck = await getParentAssessment(id, client_id);
+  if (!parentCheck) {
+    return new Response(
+      JSON.stringify({ error: "Assessment not found" }),
+      { status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+    );
+  }
+
   const { error } = await supabaseClient
-    .from("assessments")
+    .from("assessment_attempts")
     .update({
       status: "Draft",
       is_reworked: true,
@@ -205,8 +273,8 @@ async function handleRework(body: any): Promise<Response> {
       rework_attachments: rework_attachments ?? null,
       updated_at: new Date().toISOString(),
     })
-    .eq("id", id)
-    .eq("client_id", client_id);
+    .eq("assessment_id", id)
+    .eq("is_current", true);
 
   if (error) {
     return new Response(
@@ -214,6 +282,12 @@ async function handleRework(body: any): Promise<Response> {
       { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
     );
   }
+
+  await supabaseClient
+    .from("assessments")
+    .update({ status: "Draft", updated_at: new Date().toISOString() })
+    .eq("id", id)
+    .eq("client_id", client_id);
 
   if (assessment_info?.assigned_to && performed_by) {
     queueReworkNotification(id, assessment_info, rework_comments, performed_by, client_id, base_url)

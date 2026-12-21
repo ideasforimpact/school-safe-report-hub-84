@@ -191,7 +191,7 @@ const IncidentHeader: React.FC<IncidentHeaderProps> = ({
             )}
           </div>
           
-          <div className="flex gap-2">
+          <div className="flex gap-2 justify-end min-w-[260px]">
             {/* Show Reopen button only if incident is Closed, not voided, and user has permission */}
             {incident.status === 'Closed' && !incident.isVoided && permissions.canReopen && (
               <Button 

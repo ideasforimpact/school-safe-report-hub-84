@@ -1,5 +1,6 @@
 import { GovernmentDocumentType } 
   from "@/components/employee-verification/document-card/GovernmentVerificationPopup";
+import { maskDocumentNumber } from "@/lib/maskDocumentNumber";
 
 type RawApiRecord = Record<string, unknown> & {
   data?: RawApiRecord;
@@ -29,7 +30,7 @@ export const normalizeApiData = (
       return {
         name: data.name || data.name_v1,
         gender: data.gender,
-        voterIdNumber: data.epic_no,
+        voterIdNumber: maskDocumentNumber(data.epic_no as string), // #974
         state: data.state,
         constituency: data.assembly_constituency,
         fatherName: data.relation_name,
@@ -56,7 +57,7 @@ export const normalizeApiData = (
         fatherName: data.full_name_split?.[0] || "-",
         dob: data.dob,
         gender: data.gender,
-        panNumber: data.pan_number,
+        panNumber: maskDocumentNumber(data.pan_number as string), // #974
         address:
           data.personal_info?.address ||
           panAddress ||
@@ -104,7 +105,7 @@ export const normalizeApiData = (
         name: data.full_name || data.name,
         dob: data.dob,
         gender: data.gender,
-        aadharNumber: data.aadhaar_number || data.aadhar_number,
+        aadharNumber: maskDocumentNumber((data.aadhaar_number || data.aadhar_number) as string), // #974
         profileImage: data.profile_image,
         state: data.address?.state,
         address: data.address
@@ -141,7 +142,7 @@ export const normalizeApiData = (
         name: data.name,
         dob: data.dob,
         gender: data.gender,
-        passportNumber: data.passport_number,
+        passportNumber: maskDocumentNumber(data.passport_number as string), // #974
         nationality: data.nationality,
       };
 

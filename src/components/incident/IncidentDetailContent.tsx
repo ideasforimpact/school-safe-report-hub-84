@@ -118,8 +118,12 @@ const IncidentDetailContent: React.FC<IncidentDetailContentProps> = ({
   // Determine if user can upload documents (admin users)
   const canUploadDocuments = isAdmin && !isReadOnly;
 
+  // Same flag as IncidentDetail.tsx — keeps this wrapper's width consistent
+  // with whichever layout (ticket rail vs. pre-existing) is active.
+  const showTicketRail = import.meta.env.VITE_INCIDENT_TICKET_RAIL_ENABLED === 'true';
+
   return (
-    <div className="container max-w-6xl py-6">
+    <div className={showTicketRail ? 'w-full py-6' : 'w-full px-4 sm:px-6 lg:px-8 py-6'}>
       {/* Loading overlay for incident refresh */}
       {isRefreshingIncident && (
         <div className="fixed inset-0 bg-black/20 flex items-center justify-center z-50">

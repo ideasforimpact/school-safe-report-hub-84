@@ -181,7 +181,12 @@ const VehiclesListView: React.FC<VehiclesListViewProps> = ({
                   </TableCell>
                   <TableCell>
                     <div className="text-left flex items-center gap-2 flex-wrap">
-                      <div className="font-medium">{vehicle.internalVehicleName || '-'}</div>
+                      <div
+                        className="font-medium max-w-[150px] min-w-0 truncate"
+                        title={vehicle.internalVehicleName || undefined}
+                      >
+                        {vehicle.internalVehicleName || '-'}
+                      </div>
                       {vehicle.status === 'maintenance' && (
                         <TooltipProvider>
                           <Tooltip>

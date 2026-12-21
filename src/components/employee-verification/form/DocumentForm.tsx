@@ -41,7 +41,9 @@ interface DocumentFormValues {
 }
 // Document types the fetch-employee-document-prefill edge function knows how
 // to prefill (Aadhaar/PAN/Passport uploaded at employee creation time).
-const PREFILLABLE_DOCUMENT_TYPES = new Set(['aadhar', 'pan', 'passport']);
+// #974: Aadhaar, PAN and Passport are number-only now (no file), so file prefill is disabled.
+// const PREFILLABLE_DOCUMENT_TYPES = new Set(['aadhar', 'pan', 'passport']);
+const PREFILLABLE_DOCUMENT_TYPES = new Set<string>([]);
 
 interface DocumentFormProps {
   employeeId: string;
@@ -107,6 +109,9 @@ const DocumentForm: React.FC<DocumentFormProps> = ({
   const isBankAccount = documentType?.name === 'bank_account';
   const isManualType = documentType?.name === 'manual';
   const isOtherDocuments = documentType?.name === 'other_documents';
+  // #974: Aadhaar, PAN, Passport and Voter ID are captured as number only (no file upload).
+  // Driving Licence still needs a file.
+  const isNumberOnlyGovId = ['aadhar', 'pan', 'passport', 'voter_id'].includes(documentType?.name || '');
 
   // Check if document already exists
   const existingDocuments = getEmployeeDocuments(employeeId);
@@ -870,7 +875,8 @@ const DocumentForm: React.FC<DocumentFormProps> = ({
       {renderManualTypeOptions()}
 
       {/* Document File Upload (allow images and PDF) - Using ReusableFileUploader for first 5 document types */}
-      {!isBankAccount && !isManualType && !isOtherDocuments && (
+      {/* #974: upload disabled for number-only gov IDs (Aadhaar, PAN, Passport, Voter ID) */}
+      {!isBankAccount && !isManualType && !isOtherDocuments && !isNumberOnlyGovId && (
         <div>
           <Label className="text-sm font-medium">
             Document Image / PDF <span className="text-red-500">*</span>
@@ -918,7 +924,7 @@ const DocumentForm: React.FC<DocumentFormProps> = ({
           </Button>
           <Button
             type="submit"
-            disabled={isSubmitting || isProcessing || (!isBankAccount && genericFiles.length === 0) || !!dateOfBirthError}
+            disabled={isSubmitting || isProcessing || (!isBankAccount && !isNumberOnlyGovId && genericFiles.length === 0) || (isNumberOnlyGovId && !documentNumber) || !!dateOfBirthError}
             className="flex-1"
           >
             {isSubmitting ? (

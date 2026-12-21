@@ -19,6 +19,7 @@ import { Json } from '@/integrations/supabase/types';
 import { VerificationDocument } from '@/types/employeeVerification';
 import DigiLockerRedirectOverlay from './DigiLockerRedirectOverlay';
 import { useEmployeeVerification } from '@/contexts/employee-verification';
+import { isMaskedDocumentNumber } from '@/lib/maskDocumentNumber';
 
 const DIGIBOOST_SDK_URL = 'https://cdn.jsdelivr.net/gh/surepassio/surepass-digiboost-web-sdk@latest/index.min.js';
 
@@ -1224,8 +1225,11 @@ const VerificationDialog: React.FC<VerificationDialogProps> = ({
         });
         return;
       }
-      const sanitizedAadhaar = (documentNumber || '').replace(/\D/g, '');
-      if (sanitizedAadhaar.length !== 12) {
+      // #974: the list only carries the masked number (XXXX1234). The server reads and
+      // decrypts the full Aadhaar from the DB by documentId, so only validate unmasked input.
+      const isMaskedAadhaar = isMaskedDocumentNumber(documentNumber);
+      const sanitizedAadhaar = isMaskedAadhaar ? '' : (documentNumber || '').replace(/\D/g, '');
+      if (!isMaskedAadhaar && sanitizedAadhaar.length !== 12) {
         setErrorMessage('Please enter a valid 12-digit Aadhaar number');
         return;
       }
@@ -1236,7 +1240,7 @@ const VerificationDialog: React.FC<VerificationDialogProps> = ({
           body: {
             action: 'requestAadharOtp',
             documentId,
-            documentNumber: sanitizedAadhaar
+            documentNumber: sanitizedAadhaar || undefined
           }
         });
         if (error) throw new Error(error.message || 'Failed to request OTP');

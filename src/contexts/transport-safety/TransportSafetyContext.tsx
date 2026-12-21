@@ -9,6 +9,7 @@ import {
   addVehicle as addVehicleService,
   updateVehicle as updateVehicleService,
   deleteVehicle as deleteVehicleService,
+  DuplicateRegistrationError,
 } from '@/services/transport-safety/vehicleService';
 import { VehicleTypeOption } from '@/types/transportSafety';
 import { useAuth } from '@/contexts/auth';
@@ -278,6 +279,8 @@ export const TransportSafetyProvider: React.FC<TransportSafetyProviderProps> = (
         toast.success(`${vehicleData.make} ${vehicleData.model} (${vehicleData.registrationNumber}) has been added`);
       }
     } catch (err) {
+      // Let the Add Vehicle dialog show this inline and stay open for a correction.
+      if (err instanceof DuplicateRegistrationError) throw err;
       if (!isWriteGuardError(err)) console.error('Failed to add vehicle:', err);
       toast.error(getWriteGuardMessage(err, 'Failed to add vehicle. Please try again.'));
     }

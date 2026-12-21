@@ -359,7 +359,7 @@ export const getVehicleRowClassName = (vehicle: Vehicle): string => {
     return `${baseClasses} bg-yellow-50 border-l-4 border-l-yellow-500`;
   }
   
-  return `${baseClasses} border-l-4 border-l-green-500`;
+  return `${baseClasses} bg-green-50 border-l-4 border-l-green-500`;
 };
 
 /**

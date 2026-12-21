@@ -4,7 +4,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { getSupabaseUrl, getSupabaseServiceRoleKey } from '../_shared/env.ts';
 import { validateIPWhitelist } from '../_shared/safe-school/ipValidator.ts';
 import { renderIncidentTemplate, IncidentNotificationType } from '../_shared/incidentNotificationTemplates.ts';
-import { toInclusiveDateTo } from '../_shared/dateRangeFilter.ts';
+import { resolveFilterIds, applyIncidentFilters, OVERDUE_DAYS } from '../_shared/incidentFilterFields.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -41,6 +41,9 @@ serve(async (req) => {
       facility = '',
       dateFrom = '',
       dateTo = '',
+      overdueOnly = false,
+      sortField = 'date',
+      sortDirection = 'desc',
       hasIncidentAdmin,
       incidentId,
       checks,
@@ -666,40 +669,29 @@ serve(async (req) => {
     // ── paginated incident list (default) ────────────────────────────────────
     const isAdmin = isSuperAdmin === true || hasIncidentAdmin === true;
 
-    // Resolve filter IDs in parallel
-    const [categoryRes, subcategoryRes, locationRes, facilityRes, priorityRes, statusRes] = await Promise.all([
-      (() => {
-        if (!category) return Promise.resolve({ data: null });
-        let q = supabaseClient.from('incident_categories').select('id').eq('name', category).eq('client_id', clientId);
-        if (clientTypeId) q = q.eq('client_type_id', clientTypeId);
-        return q.limit(1).maybeSingle();
-      })(),
-      (() => {
-        if (!subcategory) return Promise.resolve({ data: null });
-        let q = supabaseClient.from('incident_subcategories').select('id').eq('name', subcategory).eq('client_id', clientId);
-        if (clientTypeId) q = q.eq('client_type_id', clientTypeId);
-        return q.limit(1).maybeSingle();
-      })(),
-      (() => {
-        if (!location) return Promise.resolve({ data: null });
-        let q = supabaseClient.from('campuses').select('id').eq('name', location).eq('client_id', clientId);
-        if (clientTypeId) q = q.eq('client_type_id', clientTypeId);
-        return q.limit(1).maybeSingle();
-      })(),
-      (() => {
-        if (!facility) return Promise.resolve({ data: null });
-        let q = supabaseClient.from('facilities').select('id').eq('name', facility).eq('client_id', clientId);
-        if (clientTypeId) q = q.eq('client_type_id', clientTypeId);
-        return q.limit(1).maybeSingle();
-      })(),
-      (() => {
-        if (!priority) return Promise.resolve({ data: null });
-        let q = supabaseClient.from('incident_priorities').select('id').eq('name', priority).eq('client_id', clientId);
-        if (clientTypeId) q = q.eq('client_type_id', clientTypeId);
-        return q.limit(1).maybeSingle();
-      })(),
-      (status && status !== 'Reopen') ? supabaseClient.from('incident_status').select('id').eq('name', status).limit(1).maybeSingle() : Promise.resolve({ data: null }),
-    ]);
+    // `status`/`priority`/`facility`/`subcategory` are arrays (multi-select
+    // in the Filters panel); `category` stays a single value. A bare string
+    // is still accepted for backward compatibility with any caller that
+    // hasn't moved to arrays yet.
+    const priorityNames: string[] = (Array.isArray(priority) ? priority : (priority ? [priority] : [])).filter(Boolean);
+    const facilityNames: string[] = (Array.isArray(facility) ? facility : (facility ? [facility] : [])).filter(Boolean);
+    const subcategoryNames: string[] = (Array.isArray(subcategory) ? subcategory : (subcategory ? [subcategory] : [])).filter(Boolean);
+    const statusNamesRaw: string[] = (Array.isArray(status) ? status : (status ? [status] : [])).filter(Boolean);
+    const wantsReopen = statusNamesRaw.includes('Reopen');
+    const statusNames = statusNamesRaw.filter((s: string) => s !== 'Reopen');
+
+    const filterPayload = {
+      category,
+      subcategory: subcategoryNames,
+      location,
+      facility: facilityNames,
+      priority: priorityNames,
+      status: statusNames,
+      dateFrom,
+      dateTo,
+      overdueOnly,
+    };
+    const resolvedIds = await resolveFilterIds(supabaseClient, filterPayload, clientId, clientTypeId);
 
     // Search matches only the fields the search placeholder advertises
     // (Ticket ID, Category, Subcategory, Priority, Created By, Assigned To) —
@@ -782,20 +774,27 @@ serve(async (req) => {
       baseQuery = baseQuery.or(searchFilters.join(","));
     }
     
-    if (categoryRes.data?.id) baseQuery = baseQuery.eq('category_id', categoryRes.data.id);
-    if (subcategoryRes.data?.id) baseQuery = baseQuery.eq('subcategory_id', subcategoryRes.data.id);
-    if (locationRes.data?.id) baseQuery = baseQuery.eq('location_id', locationRes.data.id);
-    if (facilityRes.data?.id) baseQuery = baseQuery.eq('facility_id', facilityRes.data.id);
-    if (priorityRes.data?.id) baseQuery = baseQuery.eq('priority_id', priorityRes.data.id);
-    if (status === 'Reopen') {
-      baseQuery = baseQuery.eq('reopen', 1);
-    } else if (statusRes.data?.id) {
-      baseQuery = baseQuery.eq('status_id', statusRes.data.id);
-    }
-    if (dateFrom) baseQuery = baseQuery.gte('date', dateFrom);
-    if (dateTo) baseQuery = baseQuery.lte('date', toInclusiveDateTo(dateTo));
+    // Every registry field (category/subcategory/location/facility/priority/
+    // dateFrom/dateTo) applied in one call — `status` is skipped here because
+    // it needs the 'Reopen' pseudo-status special case layered on top below.
+    baseQuery = applyIncidentFilters(baseQuery, filterPayload, resolvedIds, undefined, { skipKeys: ['status'] });
 
-    baseQuery = baseQuery.order('created_at', { ascending: false });
+    const statusIds = (resolvedIds.status as string[] | undefined) ?? [];
+    if (statusIds.length > 0 && wantsReopen) {
+      baseQuery = baseQuery.or(`status_id.in.(${statusIds.join(',')}),reopen.eq.1`);
+    } else if (statusIds.length > 0) {
+      baseQuery = baseQuery.in('status_id', statusIds);
+    } else if (wantsReopen) {
+      baseQuery = baseQuery.eq('reopen', 1);
+    }
+
+    // Only 'date' is wired up to a real column sort for now (Newest/Oldest in
+    // the results header)
+    if (sortField === 'date') {
+      baseQuery = baseQuery.order('date', { ascending: sortDirection === 'asc' });
+    } else {
+      baseQuery = baseQuery.order('created_at', { ascending: false });
+    }
     if (!returnAllData) {
       const from = (page - 1) * pageSize;
       const to = from + pageSize - 1;
@@ -804,6 +803,27 @@ serve(async (req) => {
     const { data: incidents, error: incError, count } = await baseQuery;
 
     if (incError) throw incError;
+    let countsQuery = supabaseClient
+      .from('incidents')
+      .select('id, created_at, incident_status!status_id(name)')
+      .eq('client_id', clientId);
+
+    if (!isAdmin && employeeId) {
+      countsQuery = countsQuery.or(`created_by.eq.${employeeId},assigned_to.eq.${employeeId}`);
+    }
+    if (search.trim()) {
+      const text = search.trim();
+      const searchFilters = [`ticket_id.ilike.%${text}%`];
+      if (matchingCategoryIds.length > 0) searchFilters.push(`category_id.in.(${matchingCategoryIds.join(",")})`);
+      if (matchingSubcategoryIds.length > 0) searchFilters.push(`subcategory_id.in.(${matchingSubcategoryIds.join(",")})`);
+      if (matchingPriorityIds.length > 0) searchFilters.push(`priority_id.in.(${matchingPriorityIds.join(",")})`);
+      if (matchingEmployeeIds.length > 0) {
+        searchFilters.push(`created_by.in.(${matchingEmployeeIds.join(",")})`);
+        searchFilters.push(`assigned_to.in.(${matchingEmployeeIds.join(",")})`);
+      }
+      countsQuery = countsQuery.or(searchFilters.join(","));
+    }
+    countsQuery = applyIncidentFilters(countsQuery, filterPayload, resolvedIds, undefined, { skipKeys: ['status', 'overdueOnly'] });
 
     // Fetch config alongside incidents for the form dropdowns
     let rtQuery = supabaseClient.from('incident_report_types').select('id, name, description').eq('is_active', true).eq('client_id', clientId);
@@ -827,7 +847,17 @@ serve(async (req) => {
     let stuQuery = supabaseClient.from('students').select('*, grade_info:grades!students_grade_id_fkey(id,name), section_info:sections!students_section_id_fkey(id,name), campus_info:campuses!students_campus_id_fkey(id,name)').eq('client_id', clientId).order('created_at', { ascending: false });
     if (clientTypeId) stuQuery = stuQuery.eq('client_type_id', clientTypeId);
 
-    const [rtRes, catRes, subRes, locRes, facRes, prRes, stRes, empRes, stuRes] = await Promise.all([
+    // Real min/max incident date across everything this user can see
+    // (client + visibility, not the currently active filters) — powers the
+    // Date range control's "never blank" closed-state label.
+    let minDateQuery = supabaseClient.from('incidents').select('date').eq('client_id', clientId).order('date', { ascending: true }).limit(1);
+    let maxDateQuery = supabaseClient.from('incidents').select('date').eq('client_id', clientId).order('date', { ascending: false }).limit(1);
+    if (!isAdmin && employeeId) {
+      minDateQuery = minDateQuery.or(`created_by.eq.${employeeId},assigned_to.eq.${employeeId}`);
+      maxDateQuery = maxDateQuery.or(`created_by.eq.${employeeId},assigned_to.eq.${employeeId}`);
+    }
+
+    const [rtRes, catRes, subRes, locRes, facRes, prRes, stRes, empRes, stuRes, minDateRes, maxDateRes, countsRes] = await Promise.all([
       rtQuery,
       catQuery,
       subQuery,
@@ -837,7 +867,27 @@ serve(async (req) => {
       supabaseClient.from('incident_status').select('id, name'),
       supabaseClient.from('employees').select('id, first_name, last_name, email').eq('client_id', clientId).eq('status', true).not('email', 'is', null).neq('email', ''),
       stuQuery,
+      minDateQuery,
+      maxDateQuery,
+      countsQuery,
     ]);
+
+    if (countsRes.error) throw countsRes.error;
+
+    const overdueCutoff = new Date(Date.now() - OVERDUE_DAYS * 24 * 60 * 60 * 1000);
+
+    const tabCounts = { all: 0, open: 0, closed: 0, aging: 0 };
+    for (const row of (countsRes.data ?? []) as Array<{ created_at: string; incident_status?: { name?: string } | { name?: string }[] }>) {
+      tabCounts.all++;
+      const statusRelation = row.incident_status;
+      const statusName = Array.isArray(statusRelation) ? statusRelation[0]?.name : statusRelation?.name;
+      if (statusName === 'Closed') {
+        tabCounts.closed++;
+      } else {
+        tabCounts.open++;
+        if (new Date(row.created_at) < overdueCutoff) tabCounts.aging++;
+      }
+    }
 
     const totalCount = count ?? 0;
     const totalPages = returnAllData ? 1 : Math.ceil(totalCount / pageSize);
@@ -850,6 +900,7 @@ serve(async (req) => {
         currentPage: page,
         totalPages,
         hasMore: returnAllData ? false : page < totalPages,
+        tabCounts,
         config: {
           reportTypes: rtRes.data || [],
           categories: catRes.data || [],
@@ -860,6 +911,10 @@ serve(async (req) => {
           statuses: stRes.data || [],
           employees: empRes.data || [],
           students: stuRes.data || [],
+          dateSpan: {
+            min: minDateRes.data?.[0]?.date ?? null,
+            max: maxDateRes.data?.[0]?.date ?? null,
+          },
         },
       }),
       { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }

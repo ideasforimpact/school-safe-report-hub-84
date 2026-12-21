@@ -113,6 +113,7 @@ const ReassignAssessmentDialog: React.FC<ReassignAssessmentDialogProps> = ({
           assessment_id: assessmentId,
           client_id: clientId,
           assigned_to: selectedEmployeeId,
+          assigned_by: employeeData?.id,
           assignee: selectedEmployee ? {
             id: selectedEmployee.id,
             first_name: selectedEmployee.first_name,

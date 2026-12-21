@@ -2,6 +2,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { getSupabaseUrl, getSupabaseServiceRoleKey } from '../_shared/env.ts'
 import { validateIPWhitelist } from '../_shared/safe-school/ipValidator.ts'
+import { encryptDocNumber, isMaskedDocNumber, maskDocNumber } from '../_shared/docNumberCrypto.ts'
  
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -28,7 +29,8 @@ serve(async (req) => {
     const requestData = JSON.parse(rawBody);
     const { operation, employee, id, employees, clientId } = requestData;
     
-    console.log("Request data parsed successfully:", { operation, employee, id, employees: employees?.length, clientId });
+    // #974: employee payload may carry Aadhaar/PAN, so log only its id
+    console.log("Request data parsed successfully:", { operation, employeeId: employee?.id, id, employees: employees?.length, clientId });
  
     console.log("Handling operation:", operation);
  
@@ -331,11 +333,30 @@ async function insertEmployeeOtherDetails(
     if (typeof value === 'string' && value.trim() === '') return null;
     return value;
   };
+  // #974: Aadhaar/PAN are stored encrypted. The UI only ever receives the masked
+  // value (XXXX1234); if that comes back unchanged on update, keep the stored value.
+  const incomingAadhaar = normalizeOptional(nestedProfessional.aadharNo ?? employee.aadharNo);
+  const incomingPan = normalizeOptional(nestedProfessional.panNo ?? employee.panNo);
+  let existingOther: { aadhaar_number?: string | null; pan_number?: string | null } | null = null;
+  if (isMaskedDocNumber(incomingAadhaar) || isMaskedDocNumber(incomingPan)) {
+    const { data } = await supabaseClient
+      .from('employee_other_details')
+      .select('aadhaar_number, pan_number')
+      .eq('employee_id', employeeId)
+      .maybeSingle();
+    existingOther = data;
+  }
+  const resolveIdNumber = async (incoming: any, existing: string | null | undefined) => {
+    if (incoming === null) return null;
+    if (isMaskedDocNumber(incoming)) return existing ?? null;
+    return await encryptDocNumber(String(incoming));
+  };
+
   const otherDetails = {
   employee_id: employeeId,
     client_id: resolvedClientId,
-  aadhaar_number: normalizeOptional(nestedProfessional.aadharNo ?? employee.aadharNo),
-  pan_number: normalizeOptional(nestedProfessional.panNo ?? employee.panNo),
+  aadhaar_number: await resolveIdNumber(incomingAadhaar, existingOther?.aadhaar_number),
+  pan_number: await resolveIdNumber(incomingPan, existingOther?.pan_number),
   esi_number: normalizeOptional(nestedProfessional.esiNo ?? employee.esiNo),
   pf_number: normalizeOptional(nestedProfessional.pfNo ?? employee.pfNo),
   exit_date: normalizeOptional(nestedProfessional.exitDate ?? employee.exitDate),
@@ -787,6 +808,18 @@ async function handleGetEmployee(supabaseClient: any, requestData: any) {
     );
   }
 
+  // #974: only the last 4 digits of Aadhaar/PAN ever leave the server
+  const maskOther = (row: any) => row && ({
+    ...row,
+    aadhaar_number: maskDocNumber(row.aadhaar_number),
+    pan_number: maskDocNumber(row.pan_number),
+  });
+  if (data.other_details) {
+    data.other_details = Array.isArray(data.other_details)
+      ? data.other_details.map(maskOther)
+      : maskOther(data.other_details);
+  }
+
   return new Response(
     JSON.stringify({ employee: data }),
     { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
@@ -1227,8 +1260,9 @@ async function handleList(supabaseClient: any, requestData: any) {
         qualification: personal.qualification || '',
       },
       professionalOtherDetails: {
-        aadharNo: other.aadhaar_number || '',
-        panNo: other.pan_number || '',
+        // #974: only the last 4 digits ever leave the server
+        aadharNo: maskDocNumber(other.aadhaar_number) || '',
+        panNo: maskDocNumber(other.pan_number) || '',
         esiNo: other.esi_number || '',
         pfNo: other.pf_number || '',
         exitDate: other.exit_date || '',

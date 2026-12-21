@@ -2,6 +2,8 @@ import Layout from '@/components/layout/Layout';
 import IncidentDetailContent from '@/components/incident/IncidentDetailContent';
 import IncidentHeader from '@/components/incident/IncidentHeader';
 import IncidentClosureForm from '@/components/incident/IncidentClosureForm';
+import IncidentTicketRail from '@/components/incident/IncidentTicketRail';
+import { cn } from '@/lib/utils';
 import { useIncidentDetailPage } from '@/hooks/useIncidentDetailPage';
 import { Alert, AlertTitle, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -208,20 +210,26 @@ const IncidentDetail = () => {
     onPayload: handleRealtimeRefresh,
   });
  
-  if (isLoading || isFetchingIncident) {
-    return (
-      <Layout>
+  // Feature flag: VITE_INCIDENT_TICKET_RAIL_ENABLED === 'true' shows the new
+  // ticket rail layout; anything else (unset, 'false') falls back to the
+  // pre-existing single-column layout with no rail.
+  const showTicketRail = import.meta.env.VITE_INCIDENT_TICKET_RAIL_ENABLED === 'true';
+  const detailWrapperClass = showTicketRail ? 'w-full' : 'w-full px-4 sm:px-6 lg:px-8';
+
+  // Keep the ticket rail mounted while only the detail content changes.
+  // This preserves its loaded state across ticket navigation and avoids unnecessary refetches.
+  const renderDetailColumn = () => {
+    if (isLoading || isFetchingIncident) {
+      return (
         <div className="flex items-center justify-center min-h-[calc(100vh-5rem)]">
           <Loader text="Loading incident details..." />
         </div>
-      </Layout>
-    );
-  }
-  
-  if (!incident) {
-    return (
-      <Layout>
-        <div className="container max-w-6xl py-6">
+      );
+    }
+
+    if (!incident) {
+      return (
+        <div className={cn(detailWrapperClass, 'py-6')}>
           <Alert variant="destructive" className="mb-4">
             <AlertTriangle className="h-5 w-5" />
             <AlertTitle className="ml-2">Incident not found</AlertTitle>
@@ -229,9 +237,9 @@ const IncidentDetail = () => {
               The incident you're looking for doesn't exist or has been removed.
             </AlertDescription>
           </Alert>
-          
+
           <div className="flex justify-center mt-6">
-            <Button 
+            <Button
               className="mr-4 flex items-center"
               onClick={() => navigate('/incidents')}
             >
@@ -239,7 +247,7 @@ const IncidentDetail = () => {
               Return to Incidents List
             </Button>
             {!isReadOnlySwitchedContext && (
-              <Button 
+              <Button
                 variant="outline"
                 onClick={() => navigate('/report-incident')}
               >
@@ -248,79 +256,119 @@ const IncidentDetail = () => {
             )}
           </div>
         </div>
+      );
+    }
+
+    // Create props for IncidentDetailContent with all required fields including working comment functionality
+    const contentProps = {
+      incident,
+      statusUpdate,
+      setStatusUpdate: (status: string) => setStatusUpdate(status as IncidentStatus),
+      incidentActivities: Array.isArray(incidentDetailProps.incidentActivities) ? incidentDetailProps.incidentActivities : [],
+      commentText: '',
+      setCommentText: () => {},
+      commentFiles: [],
+      setCommentFiles: () => {},
+      isSubmitting: false,
+      handleCommentSubmit: handleRefreshIncident,
+      handleActionSubmit: () => Promise.resolve(),
+      handleStatusChange: incidentDetailProps.handleStatusChange,
+      formatDate: formatDate,
+      formatDateTime: formatDateTime,
+      getStatusColor: getStatusColor,
+      getCommentStatusColor: getCommentStatusColor,
+      addComment: () => Promise.resolve(),
+      updateComment: () => Promise.resolve(),
+      deleteComment: () => Promise.resolve(),
+      canEditComment: () => false,
+      user: { id: '', name: '' },
+      isAdmin: false,
+      updateIncident: () => Promise.resolve(),
+      navigate,
+      onRefreshIncident: handleRefreshIncident,
+      isReadOnly: isReadOnlySwitchedContext
+    };
+
+    return (
+      <>
+        {/* Back button — rendered here for the old (no-rail) layout only; the
+            rail layout renders it once, above the rail + detail column. */}
+        {!showTicketRail && (
+          <div className={cn(detailWrapperClass, 'pb-0')}>
+            <Button
+              variant="ghost"
+              className="flex items-center -ml-4 mb-4"
+              onClick={() => navigate('/incidents')}
+            >
+              <ArrowLeft className="h-4 w-4 mr-2" />
+              Back to Incidents
+            </Button>
+          </div>
+        )}
+
+        {/* Single IncidentHeader component with Close, Reopen and Edit buttons */}
+        <div className={cn(detailWrapperClass, 'pb-6')}>
+          <IncidentHeader
+            incident={incident}
+            statusUpdate={statusUpdate}
+            setStatusUpdate={setStatusUpdate}
+            onStatusChange={handleStatusChangeWrapper}
+            getStatusColor={getStatusColor}
+            onCloseButtonClick={handleCloseButtonClick}
+            onIncidentUpdate={handleRefreshIncident}
+            isReadOnly={isReadOnlySwitchedContext}
+          />
+        </div>
+
+        <IncidentDetailContent {...contentProps} />
+
+        {/* Incident Closure Form */}
+        <IncidentClosureForm
+          incident={incident}
+          isOpen={isClosureFormOpen && !incident?.isVoided && !isReadOnlySwitchedContext}
+          onClose={() => setIsClosureFormOpen(false)}
+          onSubmit={handleClosureFormSubmit}
+          factorOptions={fetchedContributingFactors}
+          preloadedClosureAttachments={closureAttachments}
+        />
+      </>
+    );
+  };
+
+  if (!showTicketRail) {
+    return (
+      <Layout>
+        <div className="p-6 w-full">{renderDetailColumn()}</div>
       </Layout>
     );
   }
 
-  // Create props for IncidentDetailContent with all required fields including working comment functionality
-  const contentProps = {
-    incident,
-    statusUpdate,
-    setStatusUpdate: (status: string) => setStatusUpdate(status as IncidentStatus),
-    incidentActivities: Array.isArray(incidentDetailProps.incidentActivities) ? incidentDetailProps.incidentActivities : [],
-    commentText: '',
-    setCommentText: () => {},
-    commentFiles: [],
-    setCommentFiles: () => {},
-    isSubmitting: false,
-    handleCommentSubmit: handleRefreshIncident,
-    handleActionSubmit: () => Promise.resolve(),
-    handleStatusChange: incidentDetailProps.handleStatusChange,
-    formatDate: formatDate,
-    formatDateTime: formatDateTime,
-    getStatusColor: getStatusColor,
-    getCommentStatusColor: getCommentStatusColor,
-    addComment: () => Promise.resolve(),
-    updateComment: () => Promise.resolve(),
-    deleteComment: () => Promise.resolve(),
-    canEditComment: () => false,
-    user: { id: '', name: '' },
-    isAdmin: false,
-    updateIncident: () => Promise.resolve(),
-    navigate,
-    onRefreshIncident: handleRefreshIncident,
-    isReadOnly: isReadOnlySwitchedContext
-  };
-
   return (
     <Layout>
-      {/* Back button */}
-      <div className="container max-w-6xl pt-6 pb-0">
-        <Button 
-          variant="ghost" 
-          className="flex items-center -ml-4 mb-4"
-          onClick={() => navigate('/incidents')}
-        >
-          <ArrowLeft className="h-4 w-4 mr-2" />
-          Back to Incidents
-        </Button>
+      <div className="w-full p-6">
+        {/* Kept (hidden) while loading to reserve its space — mounting it after
+            load shifted the ticket rail down. Omitted when not found, as before. */}
+        {(incident || isLoading || isFetchingIncident) && (
+          <div className="w-full pb-4">
+            <Button
+              variant="ghost"
+              className={cn('flex items-center -ml-4', (isLoading || isFetchingIncident) && 'invisible')}
+              onClick={() => navigate('/incidents')}
+            >
+              <ArrowLeft className="h-4 w-4 mr-2" />
+              Back to Incidents
+            </Button>
+          </div>
+        )}
+
+        <div className="flex gap-8 items-start">
+          <IncidentTicketRail selectedIncidentId={id} />
+
+          <div className="flex-1 min-w-0">
+            {renderDetailColumn()}
+          </div>
+        </div>
       </div>
-      
-      {/* Single IncidentHeader component with Close, Reopen and Edit buttons */}
-      <div className="container max-w-6xl pb-6">
-        <IncidentHeader
-          incident={incident}
-          statusUpdate={statusUpdate}
-          setStatusUpdate={setStatusUpdate}
-          onStatusChange={handleStatusChangeWrapper}
-          getStatusColor={getStatusColor}
-          onCloseButtonClick={handleCloseButtonClick}
-          onIncidentUpdate={handleRefreshIncident}
-          isReadOnly={isReadOnlySwitchedContext}
-        />
-      </div>
-      
-      <IncidentDetailContent {...contentProps} />
-      
-      {/* Incident Closure Form */}
-      <IncidentClosureForm
-        incident={incident}
-        isOpen={isClosureFormOpen && !incident?.isVoided && !isReadOnlySwitchedContext}
-        onClose={() => setIsClosureFormOpen(false)}
-        onSubmit={handleClosureFormSubmit}
-        factorOptions={fetchedContributingFactors}
-        preloadedClosureAttachments={closureAttachments}
-      />
     </Layout>
   );
 };

@@ -21,11 +21,14 @@ import { useAuth } from '@/contexts/AuthContext';
 import { incidentReferenceService, IncidentReferenceCheck } from '@/services/incident/incidentReferenceService';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { useRealTimeSubHook } from '@/hooks/useRealTimeSubHook';
+import { REPORT_TYPE_NAME_MAX_LENGTH } from '@/components/constants';
 
-// Validation function for report type names (no special characters, max 25 chars)
+const reportTypeNameErrorMessage = `Name must be ${REPORT_TYPE_NAME_MAX_LENGTH} characters or fewer`;
+
+// Validation function for report type names (max length enforced; any character allowed)
 const isValidReportTypeName = (name: string) => {
-  const reportTypeNameRegex = /^[a-zA-Z0-9\s]{1,25}$/;
-  return reportTypeNameRegex.test(name);
+  const trimmed = name.trim();
+  return trimmed.length > 0 && trimmed.length <= REPORT_TYPE_NAME_MAX_LENGTH;
 };
 
 interface ReportType {
@@ -130,7 +133,7 @@ export const ReportTypeTab: React.FC<ReportTypeTabProps> = ({
     }
 
     if (!isValidReportTypeName(newTypeName.trim())) {
-      setError('Name must be alphanumeric with spaces only, maximum 25 characters');
+      setError(reportTypeNameErrorMessage);
       return;
     }
 
@@ -154,7 +157,7 @@ export const ReportTypeTab: React.FC<ReportTypeTabProps> = ({
     }
 
     if (!isValidReportTypeName(editTypeName.trim())) {
-      setError('Name must be alphanumeric with spaces only, maximum 25 characters');
+      setError(reportTypeNameErrorMessage);
       return;
     }
 
@@ -490,7 +493,7 @@ export const ReportTypeTab: React.FC<ReportTypeTabProps> = ({
           onChange={(val) => { setNewTypeName(val); if (error) setError(null); }}
           onSave={handleAddReportType}
           triggerButton={<Button className="hidden">Add</Button>}
-          maxLength={25}
+          maxLength={REPORT_TYPE_NAME_MAX_LENGTH}
           isRequired={true}
           extraFields={[
                       {
@@ -504,7 +507,7 @@ export const ReportTypeTab: React.FC<ReportTypeTabProps> = ({
           error={error}
           isLoading={isSaving}
           validationFunction={isValidReportTypeName}
-          validationMessage="Name must be alphanumeric with spaces only, maximum 25 characters"
+          validationMessage={reportTypeNameErrorMessage}
         />
 
       {/* Edit Dialog */}
@@ -524,7 +527,7 @@ export const ReportTypeTab: React.FC<ReportTypeTabProps> = ({
           onChange={(val) => { setEditTypeName(val); if (error) setError(null); }}
           onSave={handleEditReportType}
           triggerButton={<Button className="hidden">Edit</Button>}
-          maxLength={25}
+          maxLength={REPORT_TYPE_NAME_MAX_LENGTH}
           isRequired={true}
           extraFields={[
                       {
@@ -538,7 +541,7 @@ export const ReportTypeTab: React.FC<ReportTypeTabProps> = ({
           error={error}
           isLoading={isSaving}
           validationFunction={isValidReportTypeName}
-          validationMessage="Name must be alphanumeric with spaces only, maximum 25 characters"
+          validationMessage={reportTypeNameErrorMessage}
         />
 
       {/* Confirmation Dialog */}

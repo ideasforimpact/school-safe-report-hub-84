@@ -2,6 +2,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.43.1";
 import { logVerificationError, logVerificationSuccess } from "../_shared/verificationAuditlog.ts";
 import { recordEmployeeVerificationApiCall } from "../_shared/employeeVerificationApiCalls.ts";
+import { decryptDocNumber, maskIdFieldsDeep } from "../_shared/docNumberCrypto.ts";
 
 // CORS headers setup
 const corsHeaders = {
@@ -128,7 +129,7 @@ serve(async (req) => {
     
     const { data: document, error: documentError } = await supabase
       .from('employee_documents')
-      .select('employee_docs_log, employee_id, document_type_id')
+      .select('employee_docs_log, employee_id, document_type_id, document_number')
       .eq('id', documentId)
       .single();
     
@@ -160,7 +161,19 @@ serve(async (req) => {
     }
     // Handle API verification using Surepass - NEW BEHAVIOR
     if (action === 'apiVerify') {
-      if (!documentNumber) {
+      // #974: stored encrypted; decrypt server-side only here, just before the provider call.
+      // Falls back to the request body number for legacy callers / rows.
+      let panNumber: string | null;
+      try {
+        panNumber = (await decryptDocNumber(document?.document_number)) || documentNumber;
+      } catch (decryptError) {
+        console.error("Document number decryption failed:", (decryptError as Error).message);
+        return new Response(
+          JSON.stringify({ error: "Document number could not be read. Please contact support." }),
+          { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+      if (!panNumber) {
         return new Response(
           JSON.stringify({ error: "Document number is required for API verification" }),
           { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
@@ -195,7 +208,7 @@ serve(async (req) => {
             'Authorization': `Bearer ${apiKey}`
           },
          body: JSON.stringify({
-            id_number: documentNumber,
+            id_number: panNumber,
             get_address: true,
             get_contact: true
           })
@@ -203,13 +216,15 @@ serve(async (req) => {
         
         const data = await response.json();
         apiResponseParsed = true;
-        console.log("Surepass API response:", JSON.stringify(data));
+        // #974: masked copy for anything persisted, logged or returned; logic still uses `data`
+        const safeData = maskIdFieldsDeep(data);
+        console.log("Surepass API response:", JSON.stringify(safeData));
         
         // Create an API log entry with timestamp
         const apiLogEntry = {
           timestamp: new Date().toISOString(),
           action: "verify_pan_api",
-          response: data
+          response: safeData
         };
         
         // NEW BEHAVIOR: Always store API response and keep status as pending
@@ -255,7 +270,7 @@ serve(async (req) => {
               response: data,
               documentTypeId: documentTypeId ?? undefined,
               documentTypeName: 'PAN',
-              documentNumber: documentNumber
+              documentNumber: panNumber
             });
 
             // Always set address field - concatenate if available, otherwise empty string
@@ -299,7 +314,7 @@ serve(async (req) => {
             updated_at: string;
             personal_info?: unknown;
           } = {
-            api_response_data: data,
+            api_response_data: safeData,
             api_verification_status: 'completed',
             api_verification_method: 'api',
             api_verification_date: new Date().toISOString(),
@@ -331,7 +346,7 @@ serve(async (req) => {
               success: true, 
               message: "PAN API verification completed. Please review the response.",
               requiresReview: true,
-              ...data // Include the complete API response data
+              ...safeData // Include the complete API response data (ID masked, #974)
             }),
             { headers: { ...corsHeaders, "Content-Type": "application/json" } }
           );
@@ -343,7 +358,7 @@ serve(async (req) => {
           const apiLogEntry = {
             timestamp: new Date().toISOString(),
             action: "verify_pan_api_failed",
-            response: data
+            response: safeData
           };
 
           const IN_PROGRESS_MSG = "Your verification request is being processed. In some cases, additional checks are required to ensure accuracy and compliance.";
@@ -397,7 +412,7 @@ serve(async (req) => {
               bothFallback: false,
               documentTypeId: documentTypeId ?? undefined,
               documentTypeName: 'PAN',
-              documentNumber: documentNumber
+              documentNumber: panNumber
             });
           }
 
@@ -409,7 +424,7 @@ serve(async (req) => {
               originalError: data.message,
               message: userFriendlyError,
               requiresReview: true,
-              apiResponse: data,
+              apiResponse: safeData,
               ...(error_key !== undefined && { error_key })
             }),
             { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }

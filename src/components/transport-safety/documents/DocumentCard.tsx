@@ -5,6 +5,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { VehicleDocument } from '@/types/transportSafety';
 import DocumentStatusBadge from '@/components/transport-safety/DocumentStatusBadge';
+import { formatDate } from '@/lib/Dateformat';
 
 interface DocumentCardProps {
   document: VehicleDocument;
@@ -37,10 +38,10 @@ const DocumentCard: React.FC<DocumentCardProps> = ({ document, onEdit, isReadOnl
               <span className="text-gray-500">Verification:</span> {document.verificationStatus || 'Unverified'}
             </div>
             <div>
-              <span className="text-gray-500">Issued:</span> {new Date(document.issuedDate).toLocaleDateString()}
+              <span className="text-gray-500">Issued:</span> {document.issuedDate ? formatDate(document.issuedDate) : 'Not Available'}
             </div>
             <div>
-              <span className="text-gray-500">Expires:</span> {new Date(document.expiryDate).toLocaleDateString()}
+              <span className="text-gray-500">Expires:</span> {document.expiryDate ? formatDate(document.expiryDate) : 'Not Available'}
             </div>
           </div>
 

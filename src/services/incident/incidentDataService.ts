@@ -1,24 +1,13 @@
 import { supabase } from '@/integrations/supabase/client';
 import { IncidentRecord } from '@/services/incidentService';
 import type { Json } from '@/integrations/supabase/types';
+import type { ServerFilters, TabCounts } from '@/types/incidentFilters';
 
 interface PaginationParams {
   page?: number;
   pageSize?: number;
   offset?: number;
   limit?: number;
-}
-
-interface ServerFilters {
-  search?: string;
-  category?: string;
-  subcategory?: string;
-  status?: string;
-  priority?: string;
-  location?: string;
-  facility?: string;
-  dateFrom?: string;
-  dateTo?: string;
 }
 
 interface PaginatedResponse<T> {
@@ -28,6 +17,9 @@ interface PaginatedResponse<T> {
   currentPage: number;
   totalPages: number;
   config?: Record<string, unknown>; // New field for consolidated config data
+  // Quick-tab bucket counts, computed server-side in this SAME request —
+  // avoids a second get_tab_counts round trip on every filter change.
+  tabCounts?: TabCounts;
 }
 
 // Shape of an incident row as returned by the fetch-incidents edge function
@@ -53,6 +45,18 @@ interface IncidentEdgeRow {
   incident_priorities?: { name?: string } | null;
   created_by_employee?: { id?: string; first_name?: string; last_name?: string } | null;
   assigned_employee?: { id?: string; first_name?: string; last_name?: string } | null;
+}
+
+// Lightweight record for the Incident Details ticket navigation rail —
+// id + ticket_id + created_at only, never the full incident shape.
+export interface TicketBatchItem {
+  id: string;
+  ticket_id: string;
+  created_at: string;
+}
+
+export interface TicketListResponse {
+  data: TicketBatchItem[];
 }
 
 class IncidentDataService {
@@ -220,7 +224,7 @@ class IncidentDataService {
 
   // Method with server-side filtering but optional client-side pagination
   async fetchIncidentsForClientWithFilters(
-    clientId: string, 
+    clientId: string,
     forceRefresh = false,
     employeeData?: Record<string, unknown>,
     hasIncidentAdmin?: boolean,
@@ -293,15 +297,11 @@ class IncidentDataService {
           clientTypeId,
           page,
           pageSize,
-          search: filters.search || '',
-          category: filters.category || '',
-          subcategory: filters.subcategory || '',
-          status: filters.status || '',
-          priority: filters.priority || '',
-          location: filters.location || '',
-          facility: filters.facility || '',
-          dateFrom: filters.dateFrom || '',
-          dateTo: filters.dateTo || '',
+          // Forwards every ServerFilters key verbatim — a future filter field
+          // just needs to exist on the ServerFilters interface, no matching
+          // line here, since the edge function's registry-driven query
+          // builder reads whatever's present in the payload.
+          ...filters,
           returnAllData
         },
       });
@@ -351,7 +351,8 @@ class IncidentDataService {
         hasMore: page < totalPages,
         currentPage: page,
         totalPages,
-        config: data.config // Include consolidated config data
+        config: data.config, // Include consolidated config data
+        tabCounts: data.tabCounts,
       };
 
       // Cache the full response object keyed by page
@@ -451,6 +452,38 @@ class IncidentDataService {
 
     this.statsInflight.set(inflightKey, request);
     return request;
+  }
+
+  // Fetch every incident ticket (id + ticket_id + created_at) in the
+  // caller's permission scope, in one call — the ticket rail shows the
+  // full list, no pagination needed.
+  async fetchAllIncidentTickets({
+    clientId,
+    employeeId,
+    isAdmin,
+  }: {
+    clientId: string;
+    employeeId?: string;
+    isAdmin: boolean;
+  }): Promise<TicketListResponse> {
+    const { data, error } = await supabase.functions.invoke('fetch-incident-ticket-rail', {
+      body: {
+        clientId,
+        employeeId,
+        isSuperAdmin: isAdmin,
+      },
+    });
+
+    if (error) {
+      throw new Error(`Failed to fetch ticket list: ${error.message}`);
+    }
+    if (!data?.success) {
+      throw new Error('Failed to fetch ticket list');
+    }
+
+    return {
+      data: data.data || [],
+    };
   }
 
   clearCache(clientId?: string, employeeId?: string): void {

@@ -22,6 +22,7 @@ import PeopleInvolvedSection from '@/components/incidents/PeopleInvolvedSection'
 import { useStudents } from '@/contexts/StudentContext';
 import { formatFileSize } from '@/utils/fileUtils';
 import { incidentNotificationService } from '@/services/notification/incidentNotificationService';
+import { incidentDataService } from '@/services/incident/incidentDataService';
 import { DESCRIPTION_MAX_LENGTH } from '../constants';
 import Loader from '../common/Loader';
 import { Sparkles, X, Loader2, ChevronRight } from 'lucide-react';
@@ -175,7 +176,7 @@ const EditIncidentForm: React.FC<EditIncidentFormProps> = ({ incidentData }) => 
   };
 
   const handleAddPerson = () => {
-    setPeopleInvolved([...peopleInvolved, { name: '', role: 'Student', notes: '' }]);
+    setPeopleInvolved([...peopleInvolved, { name: '', role: '', notes: '' }]);
   };
 
   const handleRemovePerson = (index: number) => {
@@ -399,7 +400,11 @@ const EditIncidentForm: React.FC<EditIncidentFormProps> = ({ incidentData }) => 
       }
       
       toast.success("Incident updated successfully");
-      
+
+      // Clear the cached incidents list so any view relying on it (e.g. the
+      // Dashboard's "Students Involved" list) reflects this update immediately.
+      incidentDataService.clearCache(clientId, employeeData?.id);
+
       // Navigate to incidents list instead of incident detail
       navigate('/incidents');
     } catch (error) {

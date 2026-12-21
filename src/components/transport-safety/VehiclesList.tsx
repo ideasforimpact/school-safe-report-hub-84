@@ -23,6 +23,7 @@ import ImportVehiclesDialog from './ImportVehiclesDialog';
 import { getPendingChallansFromVehicleChallans } from '@/services/transport-safety/vehicleService';
 import Loader from '../common/Loader';
 import { useIsReadOnlySwitchedContext } from '@/hooks/useIsReadOnlySwitchedContext';
+import { formatDate } from '@/lib/Dateformat';
 
 interface VehiclesListProps {
   showAddVehicle: boolean;
@@ -140,7 +141,7 @@ const VehiclesList: React.FC<VehiclesListProps> = ({ showAddVehicle, setShowAddV
           'PUC Status': documentStatuses.pollution,
           'PUC Upto': documentDates.pucUpto,
           'Has Challan': vehicleHasChallan ? 'Yes' : 'No',
-          'Last Verified': vehicle.verificationDate ? new Date(vehicle.verificationDate).toLocaleDateString() : 'Never'
+          'Last Verified': vehicle.verificationDate ? formatDate(vehicle.verificationDate) : 'Never'
         };
       });
       

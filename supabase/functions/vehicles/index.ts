@@ -189,6 +189,75 @@ function getPendingChallansFromVehicleChallans(vehicleChallans: any): any[] {
   return challans.filter((c) => c?.challan_status && !isDisposedChallanStatus(c.challan_status));
 }
 
+// ─── Duplicate registration guard ────────────────────────────────────────────
+// Registration numbers are unique per client. Compared case-insensitively and
+// ignoring spaces/hyphens so "tn01ab1234", "TN01 AB 1234" and "TN-01-AB-1234"
+// all collide. This is the authoritative check — the Add Vehicle dialog's own
+// check only sees the vehicles on the currently loaded page, so it misses any
+// vehicle that sorted onto another page (e.g. after its Safety Check ran).
+//
+// The lookup uses the indexed `registration_number_normalized` generated column
+// (same normalization, see migration 20261005120000). That migration also adds a
+// unique index on (client_id, registration_number_normalized), which closes the
+// SELECT-then-INSERT race: a concurrent create that slips past this check fails
+// the INSERT with 23505, and isDuplicateRegistrationViolation() maps it to 409.
+const DUPLICATE_REGISTRATION_ERROR = 'DUPLICATE_REGISTRATION_NUMBER';
+const REGISTRATION_UNIQUE_INDEX = 'idx_vehicles_client_registration_normalized_unique';
+
+// Canonical form — used both for comparison and as the stored value on create.
+const normalizeRegistrationNumber = (value: unknown): string =>
+  String(value ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+async function findDuplicateRegistration(
+  supabase: any,
+  clientId: string | null | undefined,
+  registrationNumber: string,
+  excludeVehicleId?: string,
+): Promise<{ id: string; registration_number: string } | null> {
+  const target = normalizeRegistrationNumber(registrationNumber);
+  if (!target) return null;
+
+  const scopeQuery = (query: any) => {
+    let scoped = clientId ? query.eq('client_id', clientId) : query.is('client_id', null);
+    if (excludeVehicleId) scoped = scoped.neq('id', excludeVehicleId);
+    return scoped;
+  };
+
+  const { data, error } = await scopeQuery(
+    supabase.from('vehicles').select('id, registration_number'),
+  )
+    .eq('registration_number_normalized', target)
+    .limit(1);
+
+  if (!error) return data?.[0] ?? null;
+
+  // 42703 = undefined_column: the migration hasn't been applied to this database
+  // yet. Fall back to comparing in memory so creating vehicles keeps working.
+  if (error.code !== '42703') throw error;
+  const { data: rows, error: scanError } = await scopeQuery(
+    supabase.from('vehicles').select('id, registration_number'),
+  );
+  if (scanError) throw scanError;
+  return (rows || []).find(
+    (v: any) => normalizeRegistrationNumber(v.registration_number) === target,
+  ) ?? null;
+}
+
+function isDuplicateRegistrationViolation(error: any): boolean {
+  return error?.code === '23505' &&
+    `${error.message ?? ''} ${error.details ?? ''}`.includes(REGISTRATION_UNIQUE_INDEX);
+}
+
+function duplicateRegistrationResponse(registrationNumber: string): Response {
+  return new Response(
+    JSON.stringify({
+      error: DUPLICATE_REGISTRATION_ERROR,
+      message: `A vehicle with registration number ${registrationNumber} already exists.`,
+    }),
+    { status: 409, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
+  );
+}
+
 // Fetch ALL vehicle types once and return both the map and the full list
 async function fetchAllVehicleTypes(supabase: any): Promise<{ map: Map<string, any>; list: any[] }> {
   const { data } = await supabase
@@ -585,6 +654,21 @@ serve(async (req) => {
           employee_id: vehicleData.employee_id || null,
         };
 
+        const registrationNumber = normalizeRegistrationNumber(processedData.registration_number);
+        if (!registrationNumber) {
+          return new Response(JSON.stringify({ error: 'Registration number is required' }), {
+            status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+          });
+        }
+        processedData.registration_number = registrationNumber;
+
+        const duplicate = await findDuplicateRegistration(
+          supabase,
+          processedData.client_id ?? clientId,
+          registrationNumber,
+        );
+        if (duplicate) return duplicateRegistrationResponse(registrationNumber);
+
         if (processedData.employee_id) {
           const { data: employee, error: empError } = await supabase
             .from('employees')
@@ -599,6 +683,7 @@ serve(async (req) => {
         }
 
         const { data, error } = await supabase.from('vehicles').insert([processedData]).select().single();
+        if (isDuplicateRegistrationViolation(error)) return duplicateRegistrationResponse(registrationNumber);
         if (error) throw error;
 
         const [enriched] = await enrichWithVehicleTypes(supabase, [data]);
@@ -653,6 +738,15 @@ serve(async (req) => {
         }
 
         const { error } = await supabase.from('vehicles').insert(processedRows);
+        if (isDuplicateRegistrationViolation(error)) {
+          return new Response(
+            JSON.stringify({
+              error: DUPLICATE_REGISTRATION_ERROR,
+              message: 'One or more registration numbers already exist. Please verify the file and try again.',
+            }),
+            { status: 409, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
+          );
+        }
         if (error) throw error;
 
         return new Response(JSON.stringify({ success: true, count: processedRows.length }), {
@@ -672,6 +766,33 @@ serve(async (req) => {
 
         if (processedUpdates.year === undefined) delete processedUpdates.year;
         if (processedUpdates.capacity === '' || processedUpdates.capacity === undefined) processedUpdates.capacity = null;
+
+        // The edit dialog locks the registration number, but guard the API too: only
+        // check when it actually changes, so editing a vehicle that predates this
+        // guard (and already shares its number) keeps working.
+        if (processedUpdates.registration_number !== undefined) {
+          const { data: current, error: currentError } = await supabase
+            .from('vehicles')
+            .select('registration_number, client_id')
+            .eq('id', id)
+            .maybeSingle();
+          if (currentError) throw currentError;
+
+          const nextRegistration = normalizeRegistrationNumber(processedUpdates.registration_number);
+          if (current && nextRegistration === normalizeRegistrationNumber(current.registration_number)) {
+            // Unchanged — leave the stored value (and its formatting) untouched.
+            delete processedUpdates.registration_number;
+          } else if (current) {
+            if (!nextRegistration) {
+              return new Response(JSON.stringify({ error: 'Registration number is required' }), {
+                status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+              });
+            }
+            const duplicate = await findDuplicateRegistration(supabase, current.client_id, nextRegistration, id);
+            if (duplicate) return duplicateRegistrationResponse(nextRegistration);
+            processedUpdates.registration_number = nextRegistration;
+          }
+        }
 
         if (processedUpdates.employee_id) {
           const { data: employee, error: empError } = await supabase
@@ -705,6 +826,9 @@ serve(async (req) => {
         }
 
         const { data, error } = await supabase.from('vehicles').update(processedUpdates).eq('id', id).select().single();
+        if (isDuplicateRegistrationViolation(error)) {
+          return duplicateRegistrationResponse(String(processedUpdates.registration_number ?? ''));
+        }
         if (error) throw error;
 
         if (processedUpdates.status && processedUpdates.status !== previousStatus) {
@@ -782,6 +906,26 @@ serve(async (req) => {
         const { error } = await supabase.from('vehicles').delete().eq('id', id);
         if (error) throw error;
         return new Response(JSON.stringify({ success: true }), {
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
+
+      // ── check_registration_duplicate (Add Vehicle dialog, as the user types) ─
+      if (operation === 'check_registration_duplicate') {
+        const { registrationNumber, clientId } = body;
+
+        if (clientId) {
+          const ipValidation = await validateIPWhitelist(supabase, req, clientId, url.pathname);
+          if (!ipValidation.allowed) {
+            return new Response(
+              JSON.stringify({ error: 'IP_NOT_WHITELISTED', message: 'Access denied. Your IP address is not whitelisted for this client.' }),
+              { status: 403, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
+            );
+          }
+        }
+
+        const duplicate = await findDuplicateRegistration(supabase, clientId, String(registrationNumber ?? ''));
+        return new Response(JSON.stringify({ exists: !!duplicate }), {
           headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         });
       }

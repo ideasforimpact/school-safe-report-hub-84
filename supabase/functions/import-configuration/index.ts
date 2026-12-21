@@ -13,6 +13,9 @@ type PerTableLog = {
   errors: string[];
 }
 
+const CONTRIBUTING_FACTOR_NAME_MAX_LENGTH = 50;
+const REPORT_TYPE_NAME_MAX_LENGTH = 50;
+
 serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, { headers: corsHeaders });
@@ -63,6 +66,13 @@ serve(async (req) => {
     for (const factor of templates.contributing_factors ?? []) {
       const name = factor.name?.trim();
       if (!name) continue;
+      if (name.length > CONTRIBUTING_FACTOR_NAME_MAX_LENGTH) {
+        tableLogs.contributing_factors.errors.push(
+          `"${name}" skipped: name must be ${CONTRIBUTING_FACTOR_NAME_MAX_LENGTH} characters or fewer`
+        );
+        responseStatus = 'failed'; responseCode = 207;
+        continue;
+      }
       const { data: existing } = await supabase
         .from('contributing_factors').select('id')
         .eq('client_id', clientId).eq('name', name).eq('client_type_id', clientTypeId);
@@ -82,6 +92,13 @@ serve(async (req) => {
     for (const rt of templates.report_types ?? []) {
       const name = rt.name?.trim();
       if (!name) continue;
+      if (name.length > REPORT_TYPE_NAME_MAX_LENGTH) {
+        tableLogs.report_types.errors.push(
+          `"${name}" skipped: name must be ${REPORT_TYPE_NAME_MAX_LENGTH} characters or fewer`
+        );
+        responseStatus = 'failed'; responseCode = 207;
+        continue;
+      }
       const { data: existing } = await supabase
         .from('incident_report_types').select('id')
         .eq('client_id', clientId).eq('name', name).eq('client_type_id', clientTypeId);

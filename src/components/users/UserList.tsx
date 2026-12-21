@@ -38,6 +38,9 @@ import {
 import { useIsReadOnlySwitchedContext } from '@/hooks/useIsReadOnlySwitchedContext';
 import { capitalizeWords } from '@/lib/formatUtils';
 
+// #964: employee deletion is removed from the application (button hidden, logic kept)
+const SHOW_DELETE_USER = false;
+
 // Existing records may have been created before name capitalization was enforced
 // on entry, so normalize casing at display time rather than trusting stored data.
 const getUserDisplayName = (user: { firstName?: string; lastName?: string; aadharVerifiedName?: string }) =>
@@ -540,7 +543,8 @@ const UserList = ({
                       </AlertDialog>
                   ))}
                   
-                  {!shouldHideWriteActions && (() => {
+                  {/* #964: employee deletion removed from the UI; code kept, hidden via SHOW_DELETE_USER */}
+                  {SHOW_DELETE_USER && !shouldHideWriteActions && (() => {
                     const refInfo = employeeReferences[user.id];
                     const isLinked = refInfo?.hasReferences || false;
                     const message = refInfo?.message || '';

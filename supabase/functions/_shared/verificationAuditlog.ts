@@ -1,4 +1,5 @@
 import { SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { isProtectedDocType, maskDocNumber, maskIdFieldsDeep } from './docNumberCrypto.ts';
 type Provider = 'quickekyc' | 'surepass';
 
 interface AuditPayload {
@@ -29,6 +30,16 @@ interface AuditPayload {
   bothFallback?: boolean;
 }
 
+// #974: never persist/log full Aadhaar, PAN, Passport or Voter ID numbers (DL unchanged)
+function protectPayload(payload: AuditPayload): AuditPayload {
+  if (!isProtectedDocType(payload.documentTypeName)) return payload;
+  return {
+    ...payload,
+    documentNumber: maskDocNumber(payload.documentNumber) ?? undefined,
+    response: maskIdFieldsDeep(payload.response),
+  };
+}
+
 function getDateHourKey() {
   const d = new Date();
   const yyyy = d.getFullYear();
@@ -44,8 +55,9 @@ function getDateHourKey() {
  */
 export async function logVerificationSuccess(
   supabase: SupabaseClient,
-  payload: AuditPayload
+  rawPayload: AuditPayload
 ) {
+  const payload = protectPayload(rawPayload);
   const dateHourKey = getDateHourKey();
   
   const successPayload = {
@@ -107,8 +119,9 @@ export async function logVerificationSuccess(
  */
 export async function logVerificationError(
   supabase: SupabaseClient,
-  payload: AuditPayload
+  rawPayload: AuditPayload
 ) {
+  const payload = protectPayload(rawPayload);
   const dateHourKey = getDateHourKey();
 
   const errorPayload = {

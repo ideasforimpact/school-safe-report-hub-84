@@ -6,7 +6,6 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { EduSafeProvider, useEduSafe } from '@/contexts/edusafe/EduSafeContext';
-import { useAuth } from '@/contexts/auth/AuthContext';
 import { ResourceCategory } from '@/types/eduSafeTypes';
 import CategoryFilter from '@/components/edusafe/CategoryFilter';
 import ResourceList from '@/components/edusafe/ResourceList';
@@ -19,7 +18,6 @@ import Loader from '@/components/common/Loader';
 
 const EduSafeResourcesContent = () => {
   const { resources, refreshResources, totalCount, loading } = useEduSafe();
-  const { user, employeeData } = useAuth();
   const { state: employeeState } = useEmployeeStore();
   const isReadOnlySwitchedContext = useIsReadOnlySwitchedContext();
   
@@ -61,23 +59,6 @@ const EduSafeResourcesContent = () => {
     return eduResourcesModule?.accessLevel?.is_admin === true;
   }, [isSuperAdmin, employeeState.configuredModules]);
   
-  // Check client type from employeeData first, then from user
-  const getClientTypeKey = () => {
-    if (employeeData?.clientType?.key) {
-      return employeeData.clientType.key;
-    }
-    if (user?.clientType?.key) {
-      return user.clientType.key;
-    }
-    if (user?.client?.client_type?.key) {
-      return user.client.client_type.key;
-    }
-    return null;
-  };
-  
-  const clientTypeKey = getClientTypeKey();
-  const isSchoolClient = clientTypeKey === 'school';
-
   const activeFilters = useMemo(() => ({
     category: selectedCategory,
     ownerType: selectedTab,
@@ -160,20 +141,17 @@ const EduSafeResourcesContent = () => {
             />
           </div>
           
-          {/* Only show tabs if client type is "school" */}
-          {isSchoolClient && (
-            <Tabs 
-              value={selectedTab} 
-              onValueChange={(value) => setSelectedTab(value as 'all' | 'saas' | 'organisational')}
-              className="w-full md:w-1/2"
-            >
-              <TabsList className="grid grid-cols-3 w-full">
-                <TabsTrigger value="all">All Resources</TabsTrigger>
-                <TabsTrigger value="saas">Global Resources</TabsTrigger>
-                <TabsTrigger value="organisational">Organisational Resources</TabsTrigger>
-              </TabsList>
-            </Tabs>
-          )}
+          <Tabs
+            value={selectedTab}
+            onValueChange={(value) => setSelectedTab(value as 'all' | 'saas' | 'organisational')}
+            className="w-full md:w-1/2"
+          >
+            <TabsList className="grid grid-cols-3 w-full">
+              <TabsTrigger value="all">All Resources</TabsTrigger>
+              <TabsTrigger value="saas">Global Resources</TabsTrigger>
+              <TabsTrigger value="organisational">Organisational Resources</TabsTrigger>
+            </TabsList>
+          </Tabs>
         </div>
         
         <CategoryFilter

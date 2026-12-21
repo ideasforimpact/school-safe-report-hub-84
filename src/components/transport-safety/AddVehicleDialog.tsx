@@ -1,5 +1,5 @@
 
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -16,6 +16,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { getLatestVerificationLog, findVerificationField } from '@/utils/transport-safety/documentStatusUtils';
 import { VEHICLE_REGISTRATION_REGEX } from '@/utils/transport-safety/vehicleRegistrationValidation';
 import { useVehicleTypes } from '@/hooks/useVehicleTypes';
+import { DuplicateRegistrationError, isRegistrationNumberTaken } from '@/services/transport-safety/vehicleService';
 
 interface AddVehicleDialogProps {
   open: boolean;
@@ -93,12 +94,50 @@ const AddVehicleDialog: React.FC<AddVehicleDialogProps> = ({ open, onClose,onSuc
     }
   }, [vehicle, open, setValue]);
 
-  // Reset form when dialog closes
+  // Check the registration number against the server as soon as it's a valid
+  // format, so a duplicate is flagged before the user fills the rest of the form.
+  // Fails open: if the lookup errors, the `create` guard still rejects duplicates.
+  const watchedRegistrationNumber = watch('registrationNumber');
+  const [duplicateRegistrationError, setDuplicateRegistrationError] = useState<string | null>(null);
+  const [isCheckingRegistration, setIsCheckingRegistration] = useState(false);
+  const registrationCheckIdRef = useRef(0);
+
   useEffect(() => {
-    if (!open) {
+    const checkId = ++registrationCheckIdRef.current;
+    setDuplicateRegistrationError(null);
+    setIsCheckingRegistration(false);
+
+    const value = (watchedRegistrationNumber || '').trim();
+    const clientId = employeeData?.clientId;
+    if (!open || isEditMode || !clientId || !VEHICLE_REGISTRATION_REGEX.test(value)) return;
+
+    setIsCheckingRegistration(true);
+    const timer = setTimeout(async () => {
+      try {
+        const taken = await isRegistrationNumberTaken(value, clientId);
+        if (checkId !== registrationCheckIdRef.current) return;
+        if (taken) {
+          setDuplicateRegistrationError(`A vehicle with registration number ${value.toUpperCase()} already exists.`);
+        }
+      } catch (err) {
+        console.error('Failed to check registration number:', err);
+      } finally {
+        if (checkId === registrationCheckIdRef.current) setIsCheckingRegistration(false);
+      }
+    }, 400);
+
+    return () => clearTimeout(timer);
+  }, [watchedRegistrationNumber, open, isEditMode, employeeData?.clientId]);
+
+  // Reset the form on close and when opening a new Add dialog to clear old values.
+  const wasOpenRef = useRef(open);
+  useEffect(() => {
+    const justOpened = open && !wasOpenRef.current;
+    if (!open || (justOpened && !vehicle)) {
       resetForm();
     }
-  }, [open, resetForm]);
+    wasOpenRef.current = open;
+  }, [open, vehicle, resetForm]);
 
   const onSubmit: SubmitHandler<VehicleFormData> = async (data) => {
     setError(null); // Clear any previous errors
@@ -187,6 +226,10 @@ const AddVehicleDialog: React.FC<AddVehicleDialogProps> = ({ open, onClose,onSuc
       reset();
       onClose();
     } catch (error) {
+      if (error instanceof DuplicateRegistrationError) {
+        setError(error.message);
+        return;
+      }
       console.error('Error saving vehicle:', error);
       setError(`Failed to ${isEditMode ? 'update' : 'add'} vehicle. Please try again.`);
     }
@@ -240,9 +283,14 @@ const AddVehicleDialog: React.FC<AddVehicleDialogProps> = ({ open, onClose,onSuc
                 disabled={isSubmitting || isEditMode}
                 className={`uppercase ${isEditMode ? "bg-gray-100 cursor-not-allowed" : ""}`}
               />
-              {(errors.registrationNumber || registrationNumberError) && 
-                <p className="text-red-500 text-sm">{errors.registrationNumber?.message || registrationNumberError}</p>
+              {(errors.registrationNumber || registrationNumberError || duplicateRegistrationError) &&
+                <p className="text-red-500 text-sm">{errors.registrationNumber?.message || registrationNumberError || duplicateRegistrationError}</p>
               }
+              {isCheckingRegistration && !errors.registrationNumber && (
+                <p className="text-gray-500 text-xs flex items-center gap-1">
+                  <Loader2 className="h-3 w-3 animate-spin" /> Checking registration number...
+                </p>
+              )}
               {isEditMode && (
                 <p className="text-gray-500 text-xs mt-1">
                   Registration number cannot be changed after vehicle creation
@@ -404,7 +452,7 @@ const AddVehicleDialog: React.FC<AddVehicleDialogProps> = ({ open, onClose,onSuc
             </Button>
             <Button 
               type="submit"
-              disabled={isSubmitting || !isValid}
+              disabled={isSubmitting || !isValid || !!duplicateRegistrationError || isCheckingRegistration}
             >
               {isSubmitting ? (isEditMode ? 'Updating...' : 'Adding...') : (isEditMode ? 'Update Vehicle' : 'Add Vehicle')}
               {isSubmitting && <Loader2 className="ml-2 h-4 w-4 animate-spin" />}
